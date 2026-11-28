@@ -16,7 +16,7 @@
 | `service-src/` | 原版 C 服务；可作为 ABI 与动态装载的对照 |
 | `examples/` | 原版示例应用、客户端与启动配置 |
 
-本次不导入原版 `skynet-src/` 或 `3rd/`。Lua 与原版上层的构建依赖在接入阶段按基线版本处理，不将上层库和应用计入 Zig 内核重写进度。
+内核重写未引入原版 C 内核或 `3rd/`。C 插件测试原样保留基线的 [`skynet.h`](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet.h) 和 [`skynet_malloc.h`](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_malloc.h)，位于 [`tests/upstream-skynet/`](../tests/upstream-skynet)，适用上游许可。Lua 与原版上层的构建依赖在接入阶段按基线版本处理。
 
 状态为 **未开始 / 部分 / 通过 / 暂缓**。只有该行约定范围已经实现且有测试证据才标「通过」。同一文件跨阶段实现时，注明已通过与剩余的行为；暂缓不计入已迁移。
 
@@ -36,19 +36,23 @@
 | [skynet-src/skynet_handle.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_handle.c) | [`skynet-src/skynet_handle.zig`](../skynet-src/skynet_handle.zig) | 1 / 3 | 单线程数字 handle 登记、查询和注销已通过。保留高 8 位 harbor ID 和低 24 位本地 ID，改用标准库哈希表存放借用的服务指针。服务命名、批量注销和并发引用管理待实现。 | 部分 |
 | [skynet-src/skynet_harbor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_harbor.c) | `skynet-src/skynet_harbor.zig` | 7 | 远端服务路由 | 未开始 |
 | [skynet-src/skynet_log.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_log.c) | `skynet-src/skynet_log.zig` | 6 | 记录服务消息 | 未开始 |
-| [skynet-src/skynet_main.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_main.c) | `skynet-src/skynet_main.zig` | 2 | 可执行入口；配置的扩展在 6 | 未开始 |
-| [skynet-src/skynet_module.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.c) | `skynet-src/skynet_module.zig` | 2 / 6 | C 动态模块装载、符号解析及生命周期 | 未开始 |
+| [skynet-src/skynet_main.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_main.c) | [`skynet-src/skynet_main.zig`](../skynet-src/skynet_main.zig) | 2 / 6 | CLI 接收启动模块、动态库路径和参数。原版配置在阶段 6 接入。 | 部分 |
+| [skynet-src/skynet_module.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.c) | [`skynet-src/skynet_module.zig`](../skynet-src/skynet_module.zig) | 2 / 6 | 从指定路径加载 C 模块，解析必需的 `_init` 和可选的 `_create`、`_release`。待接原版模块搜索路径、缓存与 `_signal`。 | 部分 |
 | [skynet-src/skynet_monitor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.c) | `skynet-src/skynet_monitor.zig` | 6 | 观察 worker 进展 | 未开始 |
 | [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | 单线程 FIFO、回绕扩容、就绪队列交接和退役邮箱清理已通过。待接多 worker 同步和过载报告。 | 部分 |
-| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–4 / 6–7 | 单线程本地注册、发送、逐条分发和退出已通过。Zig 发送复制 payload，回调借用至返回。待接 C 宿主 ABI、原版 payload 转移与退出错误回包、多 worker、时钟和网络。 | 部分 |
+| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–4 / 6–7 | 单线程分发、退出与阶段 2 的 C 宿主 ABI 已通过。C 支持数字 handle 发送、session 分配、回调和 libc payload 转移。其他宿主接口、退出错误回包、多 worker、时钟和网络待接入。 | 部分 |
 | [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | `skynet-src/skynet_socket.zig` | 5 | socket 事件转换为服务消息 | 未开始 |
-| [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | `skynet-src/skynet_start.zig` | 2–3 | 启动、worker 唤醒与退出；后续接时钟、I/O | 未开始 |
+| [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | [`skynet-src/skynet_start.zig`](../skynet-src/skynet_start.zig) | 2–3 / 6 | 单节点启动并分发至就绪队列清空，释放服务后关闭动态库。待接 worker、日志服务、时钟、I/O 和守护进程。 | 部分 |
 | [skynet-src/skynet_timer.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.c) | `skynet-src/skynet_timer.zig` | 4 | 根据时钟把到期事件投递给服务 | 未开始 |
 | [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | `skynet-src/socket_server.zig` | 5 | fd、事件轮询、连接与缓冲生命周期 | 未开始 |
 
 Handle 验收在 macOS arm64、Zig 0.17.1 上运行 `ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" zig build test --summary all`，以及加上 `-Doptimize=ReleaseSafe` 的同一命令。两种模式各通过 7 项测试。Handle 的 4 项覆盖注册与查询、注销后失效、扩容、编号回绕和分配失败后的重试。
 
 Server 验收在同一平台和工具链上重新运行上述两种模式，各通过 12 项测试。新增的 5 项验证服务往返和 FIFO、成功投递后释放、拒绝已注销的目标、退出丢弃待处理消息、自注销与运行时关闭，以及服务创建和投递遇到分配失败时的清理。
+
+阶段 2 在 macOS arm64、Zig 0.17.1 上使用相同两种模式运行 `zig build test`，各通过 12 项 Zig 单元测试和 5 个 C 动态加载场景。测试覆盖复制发送、`DONTCOPY` 原指针交付、回调接管 payload、实例释放、初始化失败、缺失 `_init`、可选入口和创建失败。
+
+Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.2.35`，在 Ubuntu 22.04 容器中运行。Debug 和 ReleaseSafe 各通过同样的 12 项单元测试和 5 个动态加载场景。macOS 的 `leaks --atExit` 在成功交付和初始化失败两条路径均报告 0 个泄漏。
 
 ## 头文件去向
 
@@ -62,14 +66,14 @@ Server 验收在同一平台和工具链上重新运行上述两种模式，各�
 | [skynet-src/malloc_hook.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/malloc_hook.h) | 归入 `skynet-src/malloc_hook.zig` |
 | [skynet-src/mem_info.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/mem_info.h) | 归入 `skynet-src/mem_info.zig` |
 | [skynet-src/rwlock.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/rwlock.h) | 标准库同步原语或独立 Zig 实现，取决于并发需求 |
-| [skynet-src/skynet.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet.h) | 内部类型归入对应 Zig 模块；公开头文件和宿主 ABI 与原版兼容 |
+| [skynet-src/skynet.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet.h) | 阶段 2 导出 `skynet_send`、`skynet_callback`、`skynet_current_handle` 和 `skynet_command` 的 `REG` 查询、`EXIT` 分支。其余公开宿主接口随对应职责迁移。 |
 | [skynet-src/skynet_daemon.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_daemon.h) | 归入 `skynet-src/skynet_daemon.zig` |
 | [skynet-src/skynet_env.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_env.h) | 归入 `skynet-src/skynet_env.zig` |
 | [skynet-src/skynet_handle.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_handle.h) | 归入 `skynet-src/skynet_handle.zig` |
 | [skynet-src/skynet_harbor.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_harbor.h) | 归入 `skynet-src/skynet_harbor.zig` |
 | [skynet-src/skynet_imp.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_imp.h) | 启动类型与内部组合边界 |
 | [skynet-src/skynet_log.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_log.h) | 归入 `skynet-src/skynet_log.zig` |
-| [skynet-src/skynet_malloc.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_malloc.h) | Zig Allocator；需要额外统计时另评估 |
+| [skynet-src/skynet_malloc.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_malloc.h) | Zig 内部使用 Allocator，C 消息沿用基线头文件的 libc 分配与释放约定。内存统计在阶段 6 接入。 |
 | [skynet-src/skynet_module.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.h) | 归入 `skynet-src/skynet_module.zig` |
 | [skynet-src/skynet_monitor.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.h) | 归入 `skynet-src/skynet_monitor.zig` |
 | [skynet-src/skynet_mq.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.h) | 归入 `skynet-src/skynet_mq.zig` |
