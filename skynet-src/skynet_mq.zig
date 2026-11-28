@@ -1,5 +1,6 @@
 //! Single-threaded mailbox and ready FIFO. The scheduler and its mailboxes
-//! all belong to one thread; a mailbox keeps a stable address until drained.
+//! all belong to one thread. Once placed, a mailbox must stay at the same
+//! address until `deinit`, even when it is empty.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
