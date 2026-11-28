@@ -10,6 +10,7 @@ pub const Message = mq.Message;
 pub const Server = struct {
     /// The callback borrows the message and its payload until it returns.
     /// It may spawn, send or retire services, including itself.
+    /// Call `dispatchOne` and `deinit` only outside a running callback.
     pub const Callback = *const fn (*Server, u32, ?*anyopaque, Message) void;
     pub const SendError = Allocator.Error || error{UnknownHandle};
 
@@ -31,6 +32,7 @@ pub const Server = struct {
     }
 
     /// Drop outstanding messages and destroy all services without invoking callbacks.
+    /// Call only when no callback is running.
     pub fn deinit(self: *Server) void {
         assert(!self.dispatching);
         var contexts = self.handles.valueIterator();
@@ -76,6 +78,7 @@ pub const Server = struct {
 
     /// Deliver one message in ready-queue order. False means there is no
     /// message to deliver after empty and retired mailboxes are processed.
+    /// Call only when no callback is running.
     pub fn dispatchOne(self: *Server) bool {
         assert(!self.dispatching);
         self.dispatching = true;
