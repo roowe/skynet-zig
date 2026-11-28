@@ -85,6 +85,11 @@ pub const ReadyQueue = struct {
     /// On allocation failure the message is not enqueued.
     pub fn send(self: *ReadyQueue, mailbox: *Mailbox, message: Message) Allocator.Error!void {
         try mailbox.push(message);
+        self.scheduleIfIdle(mailbox);
+    }
+
+    /// Schedule an idle mailbox even when there is no message to deliver.
+    pub fn scheduleIfIdle(self: *ReadyQueue, mailbox: *Mailbox) void {
         if (mailbox.state == .idle) self.append(mailbox);
     }
 

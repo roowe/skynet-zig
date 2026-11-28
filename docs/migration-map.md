@@ -39,14 +39,16 @@
 | [skynet-src/skynet_main.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_main.c) | `skynet-src/skynet_main.zig` | 2 | 可执行入口；配置的扩展在 6 | 未开始 |
 | [skynet-src/skynet_module.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.c) | `skynet-src/skynet_module.zig` | 2 / 6 | C 动态模块装载、符号解析及生命周期 | 未开始 |
 | [skynet-src/skynet_monitor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.c) | `skynet-src/skynet_monitor.zig` | 6 | 观察 worker 进展 | 未开始 |
-| [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | 单线程 FIFO、回绕扩容与就绪队列交接已通过 `zig build test`；待接服务退役清理、多 worker 同步和过载报告 | 部分 |
-| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | `skynet-src/skynet_server.zig` | 1–4 / 6–7 | 上下文、消息发送、分发与退出；对外宿主 ABI | 未开始 |
+| [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | 单线程 FIFO、回绕扩容、就绪队列交接和退役邮箱清理已通过。待接多 worker 同步和过载报告。 | 部分 |
+| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–4 / 6–7 | 单线程本地注册、发送、逐条分发和退出已通过。Zig 发送复制 payload，回调借用至返回。待接 C 宿主 ABI、原版 payload 转移与退出错误回包、多 worker、时钟和网络。 | 部分 |
 | [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | `skynet-src/skynet_socket.zig` | 5 | socket 事件转换为服务消息 | 未开始 |
 | [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | `skynet-src/skynet_start.zig` | 2–3 | 启动、worker 唤醒与退出；后续接时钟、I/O | 未开始 |
 | [skynet-src/skynet_timer.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.c) | `skynet-src/skynet_timer.zig` | 4 | 根据时钟把到期事件投递给服务 | 未开始 |
 | [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | `skynet-src/socket_server.zig` | 5 | fd、事件轮询、连接与缓冲生命周期 | 未开始 |
 
 Handle 验收在 macOS arm64、Zig 0.17.1 上运行 `ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" zig build test --summary all`，以及加上 `-Doptimize=ReleaseSafe` 的同一命令。两种模式各通过 7 项测试。Handle 的 4 项覆盖注册与查询、注销后失效、扩容、编号回绕和分配失败后的重试。
+
+Server 验收在同一平台和工具链上重新运行上述两种模式，各通过 12 项测试。新增的 5 项验证服务往返和 FIFO、成功投递后释放、拒绝已注销的目标、退出丢弃待处理消息、自注销与运行时关闭，以及服务创建和投递遇到分配失败时的清理。
 
 ## 头文件去向
 

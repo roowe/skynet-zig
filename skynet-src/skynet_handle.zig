@@ -8,11 +8,12 @@ const max_local_id = std.math.maxInt(u24);
 pub fn Table(comptime Service: type) type {
     return struct {
         const Self = @This();
+        const Services = std.AutoHashMapUnmanaged(u32, *Service);
 
         allocator: Allocator,
         harbor_prefix: u32,
         next_local_id: u24 = 1,
-        services: std.AutoHashMapUnmanaged(u32, *Service) = .empty,
+        services: Services = .empty,
 
         pub fn init(allocator: Allocator, harbor: u8) Self {
             return .{
@@ -47,6 +48,11 @@ pub fn Table(comptime Service: type) type {
         pub fn retire(self: *Self, handle: u32) ?*Service {
             const entry = self.services.fetchRemove(handle) orelse return null;
             return entry.value;
+        }
+
+        /// The iterator is valid until the next mutation of the table.
+        pub fn valueIterator(self: *const Self) Services.ValueIterator {
+            return self.services.valueIterator();
         }
 
         fn successor(local_id: u24) u24 {
