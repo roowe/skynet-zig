@@ -39,7 +39,7 @@
 | [skynet-src/skynet_main.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_main.c) | `skynet-src/skynet_main.zig` | 2 | 可执行入口；配置的扩展在 6 | 未开始 |
 | [skynet-src/skynet_module.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.c) | `skynet-src/skynet_module.zig` | 2 / 6 | C 动态模块装载、符号解析及生命周期 | 未开始 |
 | [skynet-src/skynet_monitor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.c) | `skynet-src/skynet_monitor.zig` | 6 | 观察 worker 进展 | 未开始 |
-| [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | `skynet-src/skynet_mq.zig` | 1 | 服务邮箱、就绪队列 | 未开始 |
+| [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | 单线程 FIFO、回绕扩容与就绪队列交接已通过 `zig build test`；待接服务退役清理、多 worker 同步和过载报告 | 部分 |
 | [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | `skynet-src/skynet_server.zig` | 1–4 / 6–7 | 上下文、消息发送、分发与退出；对外宿主 ABI | 未开始 |
 | [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | `skynet-src/skynet_socket.zig` | 5 | socket 事件转换为服务消息 | 未开始 |
 | [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | `skynet-src/skynet_start.zig` | 2–3 | 启动、worker 唤醒与退出；后续接时钟、I/O | 未开始 |

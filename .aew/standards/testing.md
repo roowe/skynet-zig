@@ -4,4 +4,4 @@
 - 第一阶段验证 FIFO、就绪去重、无效 handle 和退出释放。用例断言可观察行为，不以调用顺序代替所有权验证。
 - 首版运行原版上层源码，另用为原版构建的插件验证 ABI，用原版与 Zig 节点验证双向互通。验收范围见[开发计划](../../docs/development-plan.md#首版验收)。
 - 并发测试用明确的同步点验证 worker 交接，不以固定 sleep 判定完成。定时测试优先使用可控时钟。
-- 计划入口为 `zig build test`；初始化时尚未存在。上游行为对照以[固定源码](../../docs/migration-map.md)为准。
+- 单元测试入口为 `zig build test`。上游行为对照以[固定源码](../../docs/migration-map.md)为准。
