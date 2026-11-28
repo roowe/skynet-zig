@@ -33,7 +33,7 @@
 | [skynet-src/skynet_daemon.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_daemon.c) | `skynet-src/skynet_daemon.zig` | 6 | 守护进程与 PID 文件 | 未开始 |
 | [skynet-src/skynet_env.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_env.c) | `skynet-src/skynet_env.zig` | 6 | 启动配置存储 | 未开始 |
 | [skynet-src/skynet_error.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_error.c) | `skynet-src/skynet_error.zig` | 6 | 日志消息入口 | 未开始 |
-| [skynet-src/skynet_handle.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_handle.c) | `skynet-src/skynet_handle.zig` | 1 | 服务登记、查询、注销 | 未开始 |
+| [skynet-src/skynet_handle.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_handle.c) | [`skynet-src/skynet_handle.zig`](../skynet-src/skynet_handle.zig) | 1 / 3 | 单线程数字 handle 登记、查询和注销已通过。保留高 8 位 harbor ID 和低 24 位本地 ID，改用标准库哈希表存放借用的服务指针。服务命名、批量注销和并发引用管理待实现。 | 部分 |
 | [skynet-src/skynet_harbor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_harbor.c) | `skynet-src/skynet_harbor.zig` | 7 | 远端服务路由 | 未开始 |
 | [skynet-src/skynet_log.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_log.c) | `skynet-src/skynet_log.zig` | 6 | 记录服务消息 | 未开始 |
 | [skynet-src/skynet_main.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_main.c) | `skynet-src/skynet_main.zig` | 2 | 可执行入口；配置的扩展在 6 | 未开始 |
@@ -45,6 +45,8 @@
 | [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | `skynet-src/skynet_start.zig` | 2–3 | 启动、worker 唤醒与退出；后续接时钟、I/O | 未开始 |
 | [skynet-src/skynet_timer.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.c) | `skynet-src/skynet_timer.zig` | 4 | 根据时钟把到期事件投递给服务 | 未开始 |
 | [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | `skynet-src/socket_server.zig` | 5 | fd、事件轮询、连接与缓冲生命周期 | 未开始 |
+
+Handle 验收在 macOS arm64、Zig 0.17.1 上运行 `ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" zig build test --summary all`，以及加上 `-Doptimize=ReleaseSafe` 的同一命令。两种模式各通过 7 项测试。Handle 的 4 项覆盖注册与查询、注销后失效、扩容、编号回绕和分配失败后的重试。
 
 ## 头文件去向
 
