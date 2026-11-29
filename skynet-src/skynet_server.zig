@@ -1,8 +1,10 @@
-//! Single-threaded service registration, message dispatch and retirement.
+//! Service registration, mailbox handoff and retirement for multiple workers.
+const builtin = @import("builtin");
 const std = @import("std");
 const handle = @import("skynet_handle.zig");
 const mq = @import("skynet_mq.zig");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const assert = std.debug.assert;
 
 pub const Message = mq.Message;
@@ -21,10 +23,10 @@ threadlocal var current_handle: u32 = std.math.maxInt(u32);
 pub const Server = struct {
     /// The callback borrows the message and its payload until it returns.
     /// It may spawn, send or retire services, including itself.
-    /// Call `dispatchOne` and `deinit` only outside a running callback.
+    /// A callback owns its service's dispatch turn until it returns.
     pub const Callback = *const fn (*Server, u32, ?*anyopaque, Message) void;
-    pub const SendError = Allocator.Error || error{UnknownHandle};
-    const SpawnError = Allocator.Error || error{HandleExhausted};
+    pub const SendError = Allocator.Error || error{ UnknownHandle, ServerStopped };
+    const SpawnError = Allocator.Error || error{ HandleExhausted, ServerStopped };
 
     const Context = struct {
         server: *Server,
@@ -40,41 +42,59 @@ pub const Server = struct {
             callback: ?CCallback = null,
             userdata: ?*anyopaque = null,
             session: c_int = 0,
-            result: [10]u8 = undefined,
+            result: [9:0]u8 = undefined,
         },
     };
     const Handles = handle.Table(Context);
+    const WaitProbe = if (builtin.is_test) struct {
+        parked: usize = 0,
+        changed: Io.Condition = .init,
+    } else void;
 
     allocator: Allocator,
+    io: Io,
+    // The scheduler lock covers the handle table and all mailbox transitions.
+    mutex: Io.Mutex = .init,
+    work_available: Io.Condition = .init,
+    idle: Io.Condition = .init,
     handles: Handles,
     ready: mq.ReadyQueue = .{},
-    dispatching: bool = false,
+    in_flight: usize = 0,
+    stopping: bool = false,
+    wait_probe: WaitProbe = if (builtin.is_test) .{} else {},
 
-    pub fn init(allocator: Allocator, harbor: u8) Server {
-        return .{ .allocator = allocator, .handles = Handles.init(allocator, harbor) };
+    pub fn init(allocator: Allocator, io: Io, harbor: u8) Server {
+        return .{ .allocator = allocator, .io = io, .handles = Handles.init(allocator, harbor) };
     }
 
     /// Drop outstanding messages and release all services without dispatching messages.
-    /// Call only when no callback is running.
+    /// Call after workers and any other callers have stopped using the server.
     pub fn deinit(self: *Server) void {
-        assert(!self.dispatching);
+        assert(active_server != self);
         const previous = active_server;
         active_server = self;
         defer active_server = previous;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        assert(self.in_flight == 0);
+        self.stopLocked();
 
         var contexts = self.handles.valueIterator();
-        while (contexts.next()) |entry| self.ready.scheduleIfIdle(&entry.*.mailbox);
+        while (contexts.next()) |entry| _ = self.ready.scheduleIfIdle(&entry.*.mailbox);
         self.handles.clearRetainingCapacity();
         defer self.handles.deinit();
         while (self.ready.take()) |mailbox| {
-            self.destroyContext(@fieldParentPtr("mailbox", mailbox));
+            self.destroyContextLocked(@fieldParentPtr("mailbox", mailbox));
         }
     }
 
     /// Keep userdata alive until retirement and the end of any running callback.
     pub fn spawn(self: *Server, callback: Callback, userdata: ?*anyopaque) SpawnError!u32 {
-        const context = try self.createContext(.{ .zig = .{ .callback = callback, .userdata = userdata } });
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const context = try self.createContextLocked(.{ .zig = .{ .callback = callback, .userdata = userdata } });
         self.ready.activate(&context.mailbox);
+        self.work_available.signal(self.io);
         return context.mailbox.handle;
     }
 
@@ -91,19 +111,30 @@ pub const Server = struct {
         active_server = self;
         defer active_server = previous;
 
-        const context = self.createContext(.{ .c = .{ .instance = instance, .release = release } }) catch |err| {
+        self.mutex.lockUncancelable(self.io);
+        const context = self.createContextLocked(.{ .c = .{ .instance = instance, .release = release } }) catch |err| {
+            self.mutex.unlock(self.io);
             if (release) |release_instance| release_instance(instance);
             return err;
         };
         const service = context.mailbox.handle;
+        self.in_flight += 1;
+        self.mutex.unlock(self.io);
+
         const result = initialize(instance, @ptrCast(context), parameter);
-        if (result != 0) _ = self.retire(service);
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (result != 0) _ = self.retireLocked(service);
         self.ready.activate(&context.mailbox);
+        self.work_available.signal(self.io);
+        self.completeLocked();
         if (result != 0) return error.ModuleInitFailed;
         return service;
     }
 
-    fn createContext(self: *Server, handler: Handler) SpawnError!*Context {
+    fn createContextLocked(self: *Server, handler: Handler) SpawnError!*Context {
+        if (self.stopping) return error.ServerStopped;
         const context = try self.allocator.create(Context);
         errdefer self.allocator.destroy(context);
         const service = try self.handles.register(context);
@@ -113,11 +144,19 @@ pub const Server = struct {
             .mailbox = try mq.Mailbox.init(self.allocator, service),
             .handler = handler,
         };
+        if (context.handler == .c) {
+            const buffer = &context.handler.c.result;
+            const written = std.fmt.bufPrint(buffer, ":{x}", .{service}) catch unreachable;
+            buffer[written.len] = 0;
+        }
         return context;
     }
 
     /// The caller keeps its payload. On success the mailbox owns a copy.
     pub fn send(self: *Server, destination: u32, message: Message) SendError!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.stopping) return error.ServerStopped;
         const context = self.handles.lookup(destination) orelse return error.UnknownHandle;
         var queued: mq.Envelope = .{ .message = message };
         if (context.handler == .c) {
@@ -127,66 +166,142 @@ pub const Server = struct {
             queued.message.payload = try self.allocator.dupe(u8, message.payload);
         }
         errdefer self.freePayload(queued);
-        try self.ready.send(&context.mailbox, queued);
+        try self.enqueueLocked(context, queued);
     }
 
     /// Invalidate the handle immediately. The dispatcher reclaims the mailbox
     /// once it owns it and any running callback has returned.
     pub fn retire(self: *Server, service: u32) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.retireLocked(service);
+    }
+
+    fn retireLocked(self: *Server, service: u32) bool {
         const context = self.handles.retire(service) orelse return false;
         context.retired = true;
-        self.ready.scheduleIfIdle(&context.mailbox);
+        if (self.ready.scheduleIfIdle(&context.mailbox)) self.work_available.signal(self.io);
         return true;
     }
 
-    /// Deliver one message in ready-queue order. False means there is no
-    /// message to deliver after empty and retired mailboxes are processed.
-    /// Call only when no callback is running.
+    /// Deliver one ready message, including when no worker pool is running.
+    /// Call from outside this server's service entry points.
     pub fn dispatchOne(self: *Server) bool {
-        assert(!self.dispatching);
-        self.dispatching = true;
-        defer self.dispatching = false;
+        assert(active_server != self);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.dispatchLocked();
+    }
+
+    /// Wait when no mailbox is ready. Returns after a stop request.
+    pub fn runWorker(self: *Server) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!self.stopping) {
+            if (self.dispatchLocked() or self.stopping) continue;
+            if (builtin.is_test) {
+                self.wait_probe.parked += 1;
+                self.wait_probe.changed.signal(self.io);
+            }
+            self.work_available.waitUncancelable(self.io, &self.mutex);
+            if (builtin.is_test) self.wait_probe.parked -= 1;
+        }
+    }
+
+    /// Stop idle workers immediately. In-flight turns finish before joining.
+    pub fn stop(self: *Server) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.stopLocked();
+    }
+
+    /// Let workers drain the queue and finish their in-flight turns, then stop.
+    /// Call from outside this server's service entry points.
+    pub fn stopWhenIdle(self: *Server) void {
+        assert(active_server != self);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!self.stopping and !self.isIdleLocked()) {
+            self.idle.waitUncancelable(self.io, &self.mutex);
+        }
+        self.stopLocked();
+    }
+
+    fn stopLocked(self: *Server) void {
+        self.stopping = true;
+        self.work_available.broadcast(self.io);
+        self.idle.broadcast(self.io);
+    }
+
+    fn isIdleLocked(self: *Server) bool {
+        return self.in_flight == 0 and self.ready.isEmpty();
+    }
+
+    fn completeLocked(self: *Server) void {
+        self.in_flight -= 1;
+        if (self.isIdleLocked()) self.idle.broadcast(self.io);
+    }
+
+    fn enqueueLocked(self: *Server, context: *Context, queued: mq.Envelope) Allocator.Error!void {
+        if (try self.ready.send(&context.mailbox, queued)) self.work_available.signal(self.io);
+    }
+
+    /// The caller holds the scheduler lock on entry and on return.
+    fn dispatchLocked(self: *Server) bool {
         const previous = active_server;
         active_server = self;
         defer active_server = previous;
 
-        while (self.ready.take()) |mailbox| {
+        while (!self.stopping) {
+            const mailbox = self.ready.take() orelse {
+                if (self.isIdleLocked()) self.idle.broadcast(self.io);
+                return false;
+            };
             const context: *Context = @fieldParentPtr("mailbox", mailbox);
             if (context.retired) {
-                self.destroyContext(context);
+                self.in_flight += 1;
+                self.destroyContextLocked(context);
+                self.completeLocked();
                 continue;
             }
 
             const queued = mailbox.pop() orelse continue;
-            self.deliver(context, queued);
+            const handler = context.handler;
+            self.in_flight += 1;
+            // A dispatching mailbox cannot be queued or destroyed by another worker.
+            self.mutex.unlock(self.io);
+            const retained = self.deliver(context, handler, queued);
+            self.mutex.lockUncancelable(self.io);
+            if (!retained) self.freePayload(queued);
             if (context.retired) {
-                self.destroyContext(context);
-            } else {
-                self.ready.requeue(mailbox);
+                self.destroyContextLocked(context);
+            } else if (self.ready.finishTurn(mailbox)) {
+                self.work_available.signal(self.io);
             }
+            self.completeLocked();
             return true;
         }
         return false;
     }
 
-    fn deliver(self: *Server, context: *Context, queued: mq.Envelope) void {
+    fn deliver(self: *Server, context: *Context, handler: Handler, queued: mq.Envelope) bool {
         const previous = current_handle;
         current_handle = context.mailbox.handle;
         defer current_handle = previous;
 
         const message = queued.message;
-        switch (context.handler) {
-            .zig => |handler| handler.callback(self, context.mailbox.handle, handler.userdata, message),
-            .c => |handler| if (handler.callback) |callback| {
+        switch (handler) {
+            .zig => |zig| zig.callback(self, context.mailbox.handle, zig.userdata, message),
+            .c => |c| if (c.callback) |callback| {
                 const data: ?*const anyopaque = switch (queued.storage) {
                     .libc => message.payload.ptr,
                     .absent => null,
                     .zig => unreachable,
                 };
-                if (callback(@ptrCast(context), handler.userdata, message.protocol, message.session, message.source, data, message.payload.len) != 0) return;
+                return callback(@ptrCast(context), c.userdata, message.protocol, message.session, message.source, data, message.payload.len) != 0;
             },
         }
-        self.freePayload(queued);
+        return false;
     }
 
     fn freePayload(self: *Server, queued: mq.Envelope) void {
@@ -197,14 +312,28 @@ pub const Server = struct {
         }
     }
 
-    fn destroyContext(self: *Server, context: *Context) void {
+    fn destroyContextLocked(self: *Server, context: *Context) void {
         while (context.mailbox.pop()) |queued| self.freePayload(queued);
         context.mailbox.deinit();
         if (context.handler == .c) {
             const handler = context.handler.c;
-            if (handler.release) |release| release(handler.instance);
+            if (handler.release) |release| {
+                self.mutex.unlock(self.io);
+                release(handler.instance);
+                self.mutex.lockUncancelable(self.io);
+            }
         }
         self.allocator.destroy(context);
+    }
+
+    pub fn awaitParkedWorkersForTest(self: *Server, count: usize, timeout: Io.Timeout) !void {
+        comptime assert(builtin.is_test);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const deadline = timeout.toDeadline(self.io);
+        while (self.wait_probe.parked != count) {
+            try self.wait_probe.changed.waitTimeout(self.io, &self.mutex, deadline);
+        }
     }
 };
 
@@ -221,7 +350,11 @@ fn fromC(context: *CContext) *Server.Context {
 }
 
 export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {
-    const handler = &fromC(context).handler.c;
+    const service = fromC(context);
+    const server = service.server;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    const handler = &service.handler.c;
     handler.callback = callback;
     handler.userdata = userdata;
 }
@@ -235,8 +368,7 @@ export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: 
     const name = std.mem.span(command);
     if (std.mem.eql(u8, name, "REG")) {
         if (parameter) |value| if (value[0] != 0) return null;
-        const result = std.fmt.bufPrintSentinel(&service.handler.c.result, ":{x}", .{service.mailbox.handle}, 0) catch unreachable;
-        return result.ptr;
+        return &service.handler.c.result;
     }
     if (std.mem.eql(u8, name, "EXIT")) _ = service.server.retire(service.mailbox.handle);
     return null;
@@ -258,17 +390,24 @@ export fn skynet_send(
     if (size > max_c_payload) return -2;
     if (data == null and size != 0) return -1;
 
-    var session = supplied_session;
     const sender = if (context) |c_context| fromC(c_context) else null;
-    if (message_type & tag_allocsession != 0) {
+    const from = if (source != 0) source else (sender orelse return -1).mailbox.handle;
+    const allocsession = message_type & tag_allocsession != 0;
+    if (destination == 0 and !allocsession) return if (data == null) supplied_session else -1;
+
+    const server = if (sender) |service| service.server else active_server orelse return -1;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    if (server.stopping) return -1;
+
+    var session = supplied_session;
+    if (allocsession) {
         const handler = &(sender orelse return -1).handler.c;
         if (session != 0) return -1;
         handler.session = if (handler.session == std.math.maxInt(c_int)) 1 else handler.session + 1;
         session = handler.session;
     }
-    const from = if (source != 0) source else (sender orelse return -1).mailbox.handle;
     if (destination == 0) return if (data == null) session else -1;
-    const server = if (sender) |service| service.server else active_server orelse return -1;
     const target = server.handles.lookup(destination) orelse return -1;
 
     var queued: mq.Envelope = .{
@@ -281,9 +420,86 @@ export fn skynet_send(
         owned = @ptrCast(@constCast(queued.message.payload.ptr));
         queued.storage = .libc;
     }
-    server.ready.send(&target.mailbox, queued) catch return -1;
+    server.enqueueLocked(target, queued) catch return -1;
     owned = null;
     return session;
+}
+
+test "retirement removes the handle while a worker still owns the C context" {
+    const Probe = struct {
+        const timeout: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(10) } };
+
+        io: Io,
+        entered: Io.Event = .unset,
+        resume_callback: Io.Event = .unset,
+        released: Io.Event = .unset,
+        calls: std.atomic.Value(usize) = .init(0),
+        context_valid: bool = false,
+
+        fn init(instance: *anyopaque, context: *CContext, _: ?[*:0]const u8) callconv(.c) c_int {
+            skynet_callback(context, instance, receive);
+            return 0;
+        }
+
+        fn receive(context: *CContext, userdata: ?*anyopaque, _: c_int, _: c_int, _: u32, data: ?*const anyopaque, size: usize) callconv(.c) c_int {
+            const probe: *@This() = @ptrCast(@alignCast(userdata.?));
+            if (probe.calls.fetchAdd(1, .monotonic) != 0) return 0;
+            probe.entered.set(probe.io);
+            probe.resume_callback.waitTimeout(probe.io, timeout) catch @panic("test did not release the in-flight callback");
+
+            const bytes = @as([*]const u8, @ptrCast(data.?))[0..size];
+            const reg = skynet_command(context, "REG", null).?;
+            const service = skynet_current_handle();
+            probe.context_valid = std.mem.eql(u8, bytes, "in flight") and
+                std.mem.eql(u8, std.mem.span(reg), ":ff000001") and
+                service == 0xff000001 and
+                skynet_send(context, 0, service, 0, 0, null, 0) == -1;
+            return 0;
+        }
+
+        fn observe(server: *Server, _: u32, userdata: ?*anyopaque, _: Message) void {
+            const observed: *Io.Event = @ptrCast(@alignCast(userdata.?));
+            observed.set(server.io);
+        }
+
+        fn release(instance: *anyopaque) callconv(.c) void {
+            const probe: *@This() = @ptrCast(@alignCast(instance));
+            probe.released.set(probe.io);
+        }
+    };
+
+    var probe: Probe = .{ .io = std.testing.io };
+    var observed: Io.Event = .unset;
+    var server = Server.init(std.testing.allocator, probe.io, 0xff);
+    defer server.deinit();
+    const destination = try server.spawnC(&probe, Probe.init, Probe.release, null);
+    const observer = try server.spawn(Probe.observe, &observed);
+    const message: Message = .{ .source = 0, .session = 1, .protocol = 0, .payload = "in flight" };
+    try server.send(destination, message);
+
+    const worker = try std.Thread.spawn(.{}, Server.runWorker, .{&server});
+    defer worker.join();
+    const other = std.Thread.spawn(.{}, Server.runWorker, .{&server}) catch |err| {
+        probe.resume_callback.set(probe.io);
+        server.stop();
+        return err;
+    };
+    defer other.join();
+    defer server.stop();
+    defer probe.resume_callback.set(probe.io);
+
+    try probe.entered.waitTimeout(probe.io, Probe.timeout);
+    try server.send(destination, message);
+    try std.testing.expect(server.retire(destination));
+    try std.testing.expectError(error.UnknownHandle, server.send(destination, message));
+    try server.send(observer, message);
+    try observed.waitTimeout(probe.io, Probe.timeout);
+    try std.testing.expect(!probe.released.isSet());
+
+    probe.resume_callback.set(probe.io);
+    try probe.released.waitTimeout(probe.io, Probe.timeout);
+    try std.testing.expect(probe.context_valid);
+    try std.testing.expectEqual(1, probe.calls.load(.monotonic));
 }
 
 test "two services exchange messages in mailbox order and each gets a turn" {
@@ -324,7 +540,7 @@ test "two services exchange messages in mailbox order and each gets a turn" {
     };
 
     var exchange: Exchange = .{};
-    var server = Server.init(std.testing.allocator, 0);
+    var server = Server.init(std.testing.allocator, std.testing.io, 0);
     defer server.deinit();
     const caller = try server.spawn(Exchange.receive, &exchange);
     const responder = try server.spawn(Exchange.receive, &exchange);
@@ -355,7 +571,7 @@ test "delivery frees the payload and retirement drops queued messages" {
     var count: usize = 0;
     var survivor_count: usize = 0;
     var tracker = std.testing.FailingAllocator.init(std.testing.allocator, .{});
-    var server = Server.init(tracker.allocator(), 0);
+    var server = Server.init(tracker.allocator(), std.testing.io, 0);
     defer server.deinit();
     const service = try server.spawn(countMessages, &count);
     const survivor = try server.spawn(countMessages, &survivor_count);
@@ -404,7 +620,7 @@ test "self retirement keeps the running message valid and drops the next one" {
     };
 
     var state: Stop = .{};
-    var server = Server.init(std.testing.allocator, 0);
+    var server = Server.init(std.testing.allocator, std.testing.io, 0);
     defer server.deinit();
     const service = try server.spawn(Stop.receive, &state);
     try server.send(service, .{ .source = 0, .session = 1, .protocol = 0, .payload = "first" });
@@ -421,7 +637,7 @@ test "self retirement keeps the running message valid and drops the next one" {
 test "server teardown frees idle, queued and retired services without dispatch" {
     var count: usize = 0;
     {
-        var server = Server.init(std.testing.allocator, 0);
+        var server = Server.init(std.testing.allocator, std.testing.io, 0);
         defer server.deinit();
         const retired = try server.spawn(countMessages, &count);
         const queued = try server.spawn(countMessages, &count);
@@ -438,7 +654,7 @@ test "allocation failures clean up partially created services and messages" {
         fn run(allocator: Allocator) !void {
             const burst = 128;
             var count: usize = 0;
-            var server = Server.init(allocator, 0);
+            var server = Server.init(allocator, std.testing.io, 0);
             defer server.deinit();
             const service = try server.spawn(countMessages, &count);
             for (0..burst) |_| {

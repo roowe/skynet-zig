@@ -1,5 +1,5 @@
-//! Single-threaded mailbox and ready FIFO. The scheduler and its mailboxes
-//! all belong to one thread. Once placed, a mailbox must stay at the same
+//! Mailbox and ready FIFO. The scheduler serializes every access to a
+//! ready queue and its mailboxes. Once placed, a mailbox stays at the same
 //! address until `deinit`, even when it is empty.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -89,14 +89,20 @@ pub const ReadyQueue = struct {
     }
 
     /// On allocation failure the message is not enqueued.
-    pub fn send(self: *ReadyQueue, mailbox: *Mailbox, message: Envelope) Allocator.Error!void {
+    pub fn send(self: *ReadyQueue, mailbox: *Mailbox, message: Envelope) Allocator.Error!bool {
         try mailbox.push(message);
-        self.scheduleIfIdle(mailbox);
+        return self.scheduleIfIdle(mailbox);
     }
 
     /// Schedule an idle mailbox even when there is no message to deliver.
-    pub fn scheduleIfIdle(self: *ReadyQueue, mailbox: *Mailbox) void {
-        if (mailbox.state == .idle) self.append(mailbox);
+    pub fn scheduleIfIdle(self: *ReadyQueue, mailbox: *Mailbox) bool {
+        if (mailbox.state != .idle) return false;
+        self.append(mailbox);
+        return true;
+    }
+
+    pub fn isEmpty(self: *const ReadyQueue) bool {
+        return self.head == null;
     }
 
     pub fn take(self: *ReadyQueue) ?*Mailbox {
@@ -108,10 +114,15 @@ pub const ReadyQueue = struct {
         return mailbox;
     }
 
-    /// Give a dispatching mailbox back to the FIFO after a scheduling turn.
-    pub fn requeue(self: *ReadyQueue, mailbox: *Mailbox) void {
+    /// End a dispatch turn, giving the mailbox back to the FIFO if it still has work.
+    pub fn finishTurn(self: *ReadyQueue, mailbox: *Mailbox) bool {
         assert(mailbox.state == .dispatching);
+        if (mailbox.count == 0) {
+            mailbox.state = .idle;
+            return false;
+        }
         self.append(mailbox);
+        return true;
     }
 
     fn append(self: *ReadyQueue, mailbox: *Mailbox) void {
@@ -134,10 +145,10 @@ test "wrapped mailbox grows without changing message order" {
     var ready: ReadyQueue = .{};
     ready.activate(&mailbox);
     try std.testing.expectEqual(&mailbox, ready.take().?);
-    for (0..48) |i| try ready.send(&mailbox, testMessage(i));
+    for (0..48) |i| _ = try ready.send(&mailbox, testMessage(i));
     for (0..32) |i| try std.testing.expectEqualDeep(testMessage(i), mailbox.pop().?);
     // The full buffer spans both sides of the ring when this burst forces growth.
-    for (48..100) |i| try ready.send(&mailbox, testMessage(i));
+    for (48..100) |i| _ = try ready.send(&mailbox, testMessage(i));
     for (32..100) |i| try std.testing.expectEqualDeep(testMessage(i), mailbox.pop().?);
     try std.testing.expectEqual(null, mailbox.pop());
     try std.testing.expectEqual(null, ready.take());
@@ -149,26 +160,26 @@ test "ready FIFO publishes once and retains ownership until an empty pop" {
     var second = try Mailbox.init(std.testing.allocator, 2);
     var ready: ReadyQueue = .{};
 
-    try ready.send(&first, testMessage(1));
+    _ = try ready.send(&first, testMessage(1));
     try std.testing.expectEqual(null, ready.take());
     ready.activate(&first);
     ready.activate(&second);
-    try ready.send(&first, testMessage(2));
+    _ = try ready.send(&first, testMessage(2));
     try std.testing.expectEqual(&first, ready.take().?);
     try std.testing.expectEqualDeep(testMessage(1), first.pop().?);
-    ready.requeue(&first);
+    try std.testing.expect(ready.finishTurn(&first));
     try std.testing.expectEqual(&second, ready.take().?);
     try std.testing.expectEqual(null, second.pop());
     try std.testing.expectEqual(&first, ready.take().?);
     try std.testing.expectEqualDeep(testMessage(2), first.pop().?);
 
-    try ready.send(&first, testMessage(3));
+    _ = try ready.send(&first, testMessage(3));
     try std.testing.expectEqual(null, ready.take());
     try std.testing.expectEqualDeep(testMessage(3), first.pop().?);
     try std.testing.expectEqual(null, first.pop());
 
-    try ready.send(&first, testMessage(4));
-    try ready.send(&first, testMessage(5));
+    _ = try ready.send(&first, testMessage(4));
+    _ = try ready.send(&first, testMessage(5));
     try std.testing.expectEqual(&first, ready.take().?);
     try std.testing.expectEqual(null, ready.take());
     try std.testing.expectEqualDeep(testMessage(4), first.pop().?);
@@ -183,7 +194,7 @@ test "allocation failure does not enqueue or lose a message" {
     var mailbox = try Mailbox.init(failing.allocator(), 1);
     var ready: ReadyQueue = .{};
     ready.activate(&mailbox);
-    for (0..initial_capacity) |i| try ready.send(&mailbox, testMessage(i));
+    for (0..initial_capacity) |i| _ = try ready.send(&mailbox, testMessage(i));
     try std.testing.expectError(error.OutOfMemory, ready.send(&mailbox, testMessage(initial_capacity)));
     try std.testing.expectEqual(&mailbox, ready.take().?);
     try std.testing.expectEqual(null, ready.take());

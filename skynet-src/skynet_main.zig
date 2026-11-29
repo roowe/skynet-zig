@@ -12,7 +12,7 @@ pub fn main(init: std.process.Init) u8 {
         return 2;
     }
 
-    start.run(init.gpa, args[1], args[2], if (args.len == 4) args[3].ptr else null) catch |err| {
+    start.run(init.gpa, init.io, args[1], args[2], if (args.len == 4) args[3].ptr else null) catch |err| {
         std.debug.print("Could not start {s} ({t})\n", .{ args[1], err });
         return 1;
     };
