@@ -2,13 +2,16 @@
 
 从零用 Zig 重写 Skynet 内核，保留原版 Lua 应用与 C service 的兼容性。内核沿用上游目录、文件名和职责；上层源码原样保留，用于兼容验收。
 
-当前已带入原版上层源码，单线程 Zig 内核已能运行测试服务并验证消息往返与退出清理。可执行入口和 C 插件接入安排在下一阶段。
+单线程 Zig 宿主可以加载一个 C 启动服务，分发消息到就绪队列清空，再释放实例并退出。当前支持的 C 接口和后续迁移范围见[迁移清单](docs/migration-map.md)。
 
-用 Zig 0.17.1 运行单元测试：
+用 Zig 0.17.1 构建宿主和运行测试。
 
 ```sh
+zig build
 zig build test
 ```
+
+用 `./zig-out/bin/skynet <module> <library-path> [parameter]` 启动已编译的 C 服务。运行时测试会用固定基线的原版头文件构建并加载 C 测试插件。
 
 - [开发计划](docs/development-plan.md)：先迁什么、依赖什么、如何验收。
 - [文件迁移清单](docs/migration-map.md)：上游基线、逐文件进度与原版源码来源。

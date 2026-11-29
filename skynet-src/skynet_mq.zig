@@ -14,12 +14,18 @@ pub const Message = struct {
     payload: []const u8,
 };
 
+/// The server interprets the storage tag when delivering or freeing a payload.
+pub const Envelope = struct {
+    message: Message,
+    storage: enum { zig, libc, absent } = .zig,
+};
+
 pub const Mailbox = struct {
     const State = enum { initializing, idle, queued, dispatching };
 
     handle: u32,
     allocator: Allocator,
-    buffer: []Message,
+    buffer: []Envelope,
     read_index: usize = 0,
     count: usize = 0,
     state: State = .initializing,
@@ -29,7 +35,7 @@ pub const Mailbox = struct {
         return .{
             .handle = handle,
             .allocator = allocator,
-            .buffer = try allocator.alloc(Message, initial_capacity),
+            .buffer = try allocator.alloc(Envelope, initial_capacity),
         };
     }
 
@@ -41,7 +47,7 @@ pub const Mailbox = struct {
     }
 
     /// An empty pop returns the mailbox to idle. Popping the last message does not.
-    pub fn pop(self: *Mailbox) ?Message {
+    pub fn pop(self: *Mailbox) ?Envelope {
         assert(self.state == .dispatching);
         if (self.count == 0) {
             self.state = .idle;
@@ -53,7 +59,7 @@ pub const Mailbox = struct {
         return message;
     }
 
-    fn push(self: *Mailbox, message: Message) Allocator.Error!void {
+    fn push(self: *Mailbox, message: Envelope) Allocator.Error!void {
         if (self.count == self.buffer.len) try self.grow();
         const write_index = (self.read_index + self.count) % self.buffer.len;
         self.buffer[write_index] = message;
@@ -62,7 +68,7 @@ pub const Mailbox = struct {
 
     fn grow(self: *Mailbox) Allocator.Error!void {
         const full = self.buffer;
-        const larger = try self.allocator.alloc(Message, full.len * 2);
+        const larger = try self.allocator.alloc(Envelope, full.len * 2);
         const suffix = full[self.read_index..];
         @memcpy(larger[0..suffix.len], suffix);
         @memcpy(larger[suffix.len..full.len], full[0..self.read_index]);
@@ -83,7 +89,7 @@ pub const ReadyQueue = struct {
     }
 
     /// On allocation failure the message is not enqueued.
-    pub fn send(self: *ReadyQueue, mailbox: *Mailbox, message: Message) Allocator.Error!void {
+    pub fn send(self: *ReadyQueue, mailbox: *Mailbox, message: Envelope) Allocator.Error!void {
         try mailbox.push(message);
         self.scheduleIfIdle(mailbox);
     }
@@ -119,8 +125,8 @@ pub const ReadyQueue = struct {
     }
 };
 
-fn testMessage(session: usize) Message {
-    return .{ .source = 1, .session = @intCast(session), .protocol = 7, .payload = "message" };
+fn testMessage(session: usize) Envelope {
+    return .{ .message = .{ .source = 1, .session = @intCast(session), .protocol = 7, .payload = "message" } };
 }
 
 test "wrapped mailbox grows without changing message order" {

@@ -55,6 +55,10 @@ pub fn Table(comptime Service: type) type {
             return self.services.valueIterator();
         }
 
+        pub fn clearRetainingCapacity(self: *Self) void {
+            self.services.clearRetainingCapacity();
+        }
+
         fn successor(local_id: u24) u24 {
             return if (local_id == max_local_id) 1 else local_id + 1;
         }

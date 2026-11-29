@@ -7,18 +7,41 @@ const assert = std.debug.assert;
 
 pub const Message = mq.Message;
 
+pub const CContext = opaque {};
+pub const CInit = *const fn (*anyopaque, *CContext, ?[*:0]const u8) callconv(.c) c_int;
+pub const CRelease = *const fn (*anyopaque) callconv(.c) void;
+const CCallback = *const fn (*CContext, ?*anyopaque, c_int, c_int, u32, ?*const anyopaque, usize) callconv(.c) c_int;
+const tag_dontcopy = 0x10000;
+const tag_allocsession = 0x20000;
+const max_c_payload = std.math.maxInt(usize) >> 8;
+threadlocal var active_server: ?*Server = null;
+threadlocal var current_handle: u32 = std.math.maxInt(u32);
+
+/// Keep the server at the same address from the first spawn through teardown.
 pub const Server = struct {
     /// The callback borrows the message and its payload until it returns.
     /// It may spawn, send or retire services, including itself.
     /// Call `dispatchOne` and `deinit` only outside a running callback.
     pub const Callback = *const fn (*Server, u32, ?*anyopaque, Message) void;
     pub const SendError = Allocator.Error || error{UnknownHandle};
+    const SpawnError = Allocator.Error || error{HandleExhausted};
 
     const Context = struct {
+        server: *Server,
         mailbox: mq.Mailbox,
-        callback: Callback,
-        userdata: ?*anyopaque,
+        handler: Handler,
         retired: bool = false,
+    };
+    const Handler = union(enum) {
+        zig: struct { callback: Callback, userdata: ?*anyopaque },
+        c: struct {
+            instance: *anyopaque,
+            release: ?CRelease,
+            callback: ?CCallback = null,
+            userdata: ?*anyopaque = null,
+            session: c_int = 0,
+            result: [10]u8 = undefined,
+        },
     };
     const Handles = handle.Table(Context);
 
@@ -31,39 +54,79 @@ pub const Server = struct {
         return .{ .allocator = allocator, .handles = Handles.init(allocator, harbor) };
     }
 
-    /// Drop outstanding messages and destroy all services without invoking callbacks.
+    /// Drop outstanding messages and release all services without dispatching messages.
     /// Call only when no callback is running.
     pub fn deinit(self: *Server) void {
         assert(!self.dispatching);
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
+
         var contexts = self.handles.valueIterator();
         while (contexts.next()) |entry| self.ready.scheduleIfIdle(&entry.*.mailbox);
-        self.handles.deinit();
+        self.handles.clearRetainingCapacity();
+        defer self.handles.deinit();
         while (self.ready.take()) |mailbox| {
             self.destroyContext(@fieldParentPtr("mailbox", mailbox));
         }
     }
 
     /// Keep userdata alive until retirement and the end of any running callback.
-    pub fn spawn(self: *Server, callback: Callback, userdata: ?*anyopaque) (Allocator.Error || error{HandleExhausted})!u32 {
+    pub fn spawn(self: *Server, callback: Callback, userdata: ?*anyopaque) SpawnError!u32 {
+        const context = try self.createContext(.{ .zig = .{ .callback = callback, .userdata = userdata } });
+        self.ready.activate(&context.mailbox);
+        return context.mailbox.handle;
+    }
+
+    /// Takes responsibility for releasing the instance, including on initialization failure.
+    /// Keep the module loaded until the runtime has released all of its instances.
+    pub fn spawnC(
+        self: *Server,
+        instance: *anyopaque,
+        initialize: CInit,
+        release: ?CRelease,
+        parameter: ?[*:0]const u8,
+    ) (SpawnError || error{ModuleInitFailed})!u32 {
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
+
+        const context = self.createContext(.{ .c = .{ .instance = instance, .release = release } }) catch |err| {
+            if (release) |release_instance| release_instance(instance);
+            return err;
+        };
+        const service = context.mailbox.handle;
+        const result = initialize(instance, @ptrCast(context), parameter);
+        if (result != 0) _ = self.retire(service);
+        self.ready.activate(&context.mailbox);
+        if (result != 0) return error.ModuleInitFailed;
+        return service;
+    }
+
+    fn createContext(self: *Server, handler: Handler) SpawnError!*Context {
         const context = try self.allocator.create(Context);
         errdefer self.allocator.destroy(context);
         const service = try self.handles.register(context);
         errdefer _ = self.handles.retire(service);
         context.* = .{
+            .server = self,
             .mailbox = try mq.Mailbox.init(self.allocator, service),
-            .callback = callback,
-            .userdata = userdata,
+            .handler = handler,
         };
-        self.ready.activate(&context.mailbox);
-        return service;
+        return context;
     }
 
     /// The caller keeps its payload. On success the mailbox owns a copy.
     pub fn send(self: *Server, destination: u32, message: Message) SendError!void {
         const context = self.handles.lookup(destination) orelse return error.UnknownHandle;
-        var queued = message;
-        queued.payload = try self.allocator.dupe(u8, message.payload);
-        errdefer self.allocator.free(queued.payload);
+        var queued: mq.Envelope = .{ .message = message };
+        if (context.handler == .c) {
+            queued.storage = .libc;
+            queued.message.payload = try copyCPayload(message.payload);
+        } else {
+            queued.message.payload = try self.allocator.dupe(u8, message.payload);
+        }
+        errdefer self.freePayload(queued);
         try self.ready.send(&context.mailbox, queued);
     }
 
@@ -83,6 +146,9 @@ pub const Server = struct {
         assert(!self.dispatching);
         self.dispatching = true;
         defer self.dispatching = false;
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
 
         while (self.ready.take()) |mailbox| {
             const context: *Context = @fieldParentPtr("mailbox", mailbox);
@@ -91,9 +157,8 @@ pub const Server = struct {
                 continue;
             }
 
-            const message = mailbox.pop() orelse continue;
-            context.callback(self, mailbox.handle, context.userdata, message);
-            self.allocator.free(message.payload);
+            const queued = mailbox.pop() orelse continue;
+            self.deliver(context, queued);
             if (context.retired) {
                 self.destroyContext(context);
             } else {
@@ -104,12 +169,122 @@ pub const Server = struct {
         return false;
     }
 
+    fn deliver(self: *Server, context: *Context, queued: mq.Envelope) void {
+        const previous = current_handle;
+        current_handle = context.mailbox.handle;
+        defer current_handle = previous;
+
+        const message = queued.message;
+        switch (context.handler) {
+            .zig => |handler| handler.callback(self, context.mailbox.handle, handler.userdata, message),
+            .c => |handler| if (handler.callback) |callback| {
+                const data: ?*const anyopaque = switch (queued.storage) {
+                    .libc => message.payload.ptr,
+                    .absent => null,
+                    .zig => unreachable,
+                };
+                if (callback(@ptrCast(context), handler.userdata, message.protocol, message.session, message.source, data, message.payload.len) != 0) return;
+            },
+        }
+        self.freePayload(queued);
+    }
+
+    fn freePayload(self: *Server, queued: mq.Envelope) void {
+        switch (queued.storage) {
+            .zig => self.allocator.free(queued.message.payload),
+            .libc => std.c.free(@constCast(queued.message.payload.ptr)),
+            .absent => {},
+        }
+    }
+
     fn destroyContext(self: *Server, context: *Context) void {
-        while (context.mailbox.pop()) |message| self.allocator.free(message.payload);
+        while (context.mailbox.pop()) |queued| self.freePayload(queued);
         context.mailbox.deinit();
+        if (context.handler == .c) {
+            const handler = context.handler.c;
+            if (handler.release) |release| release(handler.instance);
+        }
         self.allocator.destroy(context);
     }
 };
+
+fn copyCPayload(bytes: []const u8) Allocator.Error![]const u8 {
+    const allocation = std.c.malloc(bytes.len + 1) orelse return error.OutOfMemory;
+    const copy: [*]u8 = @ptrCast(allocation);
+    @memcpy(copy[0..bytes.len], bytes);
+    copy[bytes.len] = 0;
+    return copy[0..bytes.len];
+}
+
+fn fromC(context: *CContext) *Server.Context {
+    return @ptrCast(@alignCast(context));
+}
+
+export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {
+    const handler = &fromC(context).handler.c;
+    handler.callback = callback;
+    handler.userdata = userdata;
+}
+
+export fn skynet_current_handle() u32 {
+    return current_handle;
+}
+
+export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: ?[*:0]const u8) ?[*:0]const u8 {
+    const service = fromC(context);
+    const name = std.mem.span(command);
+    if (std.mem.eql(u8, name, "REG")) {
+        if (parameter) |value| if (value[0] != 0) return null;
+        const result = std.fmt.bufPrintSentinel(&service.handler.c.result, ":{x}", .{service.mailbox.handle}, 0) catch unreachable;
+        return result.ptr;
+    }
+    if (std.mem.eql(u8, name, "EXIT")) _ = service.server.retire(service.mailbox.handle);
+    return null;
+}
+
+export fn skynet_send(
+    context: ?*CContext,
+    source: u32,
+    destination: u32,
+    message_type: c_int,
+    supplied_session: c_int,
+    data: ?*anyopaque,
+    size: usize,
+) c_int {
+    const dontcopy = message_type & tag_dontcopy != 0;
+    var owned = if (dontcopy) data else null;
+    defer if (owned) |allocation| std.c.free(allocation);
+
+    if (size > max_c_payload) return -2;
+    if (data == null and size != 0) return -1;
+
+    var session = supplied_session;
+    const sender = if (context) |c_context| fromC(c_context) else null;
+    if (message_type & tag_allocsession != 0) {
+        const handler = &(sender orelse return -1).handler.c;
+        if (session != 0) return -1;
+        handler.session = if (handler.session == std.math.maxInt(c_int)) 1 else handler.session + 1;
+        session = handler.session;
+    }
+    const from = if (source != 0) source else (sender orelse return -1).mailbox.handle;
+    if (destination == 0) return if (data == null) session else -1;
+    const server = if (sender) |service| service.server else active_server orelse return -1;
+    const target = server.handles.lookup(destination) orelse return -1;
+
+    var queued: mq.Envelope = .{
+        .message = .{ .source = from, .session = session, .protocol = @truncate(@as(c_uint, @bitCast(message_type))), .payload = "" },
+        .storage = .absent,
+    };
+    if (data) |pointer| {
+        const bytes = @as([*]u8, @ptrCast(pointer))[0..size];
+        queued.message.payload = if (dontcopy) bytes else copyCPayload(bytes) catch return -1;
+        owned = @ptrCast(@constCast(queued.message.payload.ptr));
+        queued.storage = .libc;
+    }
+    server.ready.send(&target.mailbox, queued) catch return -1;
+    owned = null;
+    return session;
+}
 
 test "two services exchange messages in mailbox order and each gets a turn" {
     const Exchange = struct {
