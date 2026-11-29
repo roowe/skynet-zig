@@ -14,7 +14,8 @@ const CCallback = *const fn (*CContext, ?*anyopaque, c_int, c_int, u32, ?*const 
 const tag_dontcopy = 0x10000;
 const tag_allocsession = 0x20000;
 const max_c_payload = std.math.maxInt(usize) >> 8;
-threadlocal var running: ?*Server.Context = null;
+threadlocal var active_server: ?*Server = null;
+threadlocal var current_handle: u32 = std.math.maxInt(u32);
 
 /// Keep the server at the same address from the first spawn through teardown.
 pub const Server = struct {
@@ -57,6 +58,10 @@ pub const Server = struct {
     /// Call only when no callback is running.
     pub fn deinit(self: *Server) void {
         assert(!self.dispatching);
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
+
         var contexts = self.handles.valueIterator();
         while (contexts.next()) |entry| self.ready.scheduleIfIdle(&entry.*.mailbox);
         self.handles.clearRetainingCapacity();
@@ -82,6 +87,10 @@ pub const Server = struct {
         release: ?CRelease,
         parameter: ?[*:0]const u8,
     ) (SpawnError || error{ModuleInitFailed})!u32 {
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
+
         const context = self.createContext(.{ .c = .{ .instance = instance, .release = release } }) catch |err| {
             if (release) |release_instance| release_instance(instance);
             return err;
@@ -137,6 +146,9 @@ pub const Server = struct {
         assert(!self.dispatching);
         self.dispatching = true;
         defer self.dispatching = false;
+        const previous = active_server;
+        active_server = self;
+        defer active_server = previous;
 
         while (self.ready.take()) |mailbox| {
             const context: *Context = @fieldParentPtr("mailbox", mailbox);
@@ -158,9 +170,9 @@ pub const Server = struct {
     }
 
     fn deliver(self: *Server, context: *Context, queued: mq.Envelope) void {
-        const previous = running;
-        running = context;
-        defer running = previous;
+        const previous = current_handle;
+        current_handle = context.mailbox.handle;
+        defer current_handle = previous;
 
         const message = queued.message;
         switch (context.handler) {
@@ -215,7 +227,7 @@ export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?
 }
 
 export fn skynet_current_handle() u32 {
-    return if (running) |context| context.mailbox.handle else std.math.maxInt(u32);
+    return current_handle;
 }
 
 export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: ?[*:0]const u8) ?[*:0]const u8 {
@@ -256,7 +268,7 @@ export fn skynet_send(
     }
     const from = if (source != 0) source else (sender orelse return -1).mailbox.handle;
     if (destination == 0) return if (data == null) session else -1;
-    const server = (sender orelse running orelse return -1).server;
+    const server = if (sender) |service| service.server else active_server orelse return -1;
     const target = server.handles.lookup(destination) orelse return -1;
 
     var queued: mq.Envelope = .{

@@ -54,6 +54,8 @@ Server 验收在同一平台和工具链上重新运行上述两种模式，各�
 
 Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.2.35`，在 Ubuntu 22.04 容器中运行。Debug 和 ReleaseSafe 各通过同样的 12 项单元测试和 5 个动态加载场景。macOS 的 `leaks --atExit` 在成功交付和初始化失败两条路径均报告 0 个泄漏。
 
+审查补充的 macOS 回归将初始化期间的一次 `DONTCOPY` 发送改为传入 `NULL` context 和显式来源 handle，同时验证初始化线程仍报告主线程 handle。
+
 ## 头文件去向
 
 以下是规划，不表示已有 Zig 文件。只含声明的头文件按职责归入 Zig 模块；含独立逻辑的头文件保留映射或注明替代。

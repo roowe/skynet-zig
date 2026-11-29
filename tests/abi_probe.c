@@ -55,6 +55,7 @@ abi_probe_create(void) {
 int
 abi_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
     struct probe *probe = instance;
+    check(skynet_current_handle() == UINT32_MAX);
     const char *handle = skynet_command(context, "REG", NULL);
     check(handle != NULL && handle[0] == ':');
     probe->handle = (uint32_t)strtoul(handle + 1, NULL, 16);
@@ -74,7 +75,7 @@ abi_probe_init(void *instance, struct skynet_context *context, const char *param
     check(transferred != NULL);
     memcpy(transferred, "keep", 4);
     probe->transferred = transferred;
-    check(skynet_send(context, 0, probe->handle, PTYPE_TEXT | PTYPE_TAG_DONTCOPY,
+    check(skynet_send(NULL, probe->handle, probe->handle, PTYPE_TEXT | PTYPE_TAG_DONTCOPY,
                       7, transferred, 4) == 7);
 
     char *discarded = skynet_malloc(1);
