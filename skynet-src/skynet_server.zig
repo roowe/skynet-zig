@@ -281,17 +281,20 @@ pub const Server = struct {
     /// Drive the system clock until timers, the ready queue and in-flight work
     /// have drained, then stop the workers.
     /// Call from outside this server's service entry points.
-    pub fn stopWhenIdle(self: *Server) (Allocator.Error || Io.Cancelable)!void {
+    pub fn stopWhenIdle(self: *Server) Io.Cancelable!void {
         assert(active_server != self);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (!self.stopping) {
-            try self.advanceTimersLocked(self.clock.elapsed(self.io) / timer.tick_ns);
+            const tick = self.clock.elapsed(self.io) / timer.tick_ns;
+            self.advanceTimersLocked(tick) catch {
+                // The due entry stays queued. Give workers time to make mailbox space.
+            };
             if (self.timers.isEmpty()) {
                 if (self.isIdleLocked()) break;
                 self.idle.waitUncancelable(self.io, &self.mutex);
             } else {
-                const deadline = self.clock.timestamp(self.timers.tick + 1);
+                const deadline = self.clock.timestamp(tick + 1);
                 self.idle.waitTimeout(self.io, &self.mutex, .{ .deadline = deadline }) catch |err| switch (err) {
                     error.Timeout => {},
                     error.Canceled => return error.Canceled,
@@ -523,13 +526,15 @@ export fn skynet_send(
 
 const ManualClock = struct {
     nanoseconds: u64 = 0,
+    sampled: ?*Io.Event = null,
 
     fn source(self: *const ManualClock) timer.Clock.Source {
         return .{ .context = self, .read = read };
     }
 
-    fn read(_: Io, context: ?*const anyopaque) Io.Timestamp {
+    fn read(io: Io, context: ?*const anyopaque) Io.Timestamp {
         const clock: *const ManualClock = @ptrCast(@alignCast(context.?));
+        if (clock.sampled) |event| event.set(io);
         return .fromNanoseconds(clock.nanoseconds);
     }
 };
@@ -626,6 +631,51 @@ test "a due timeout can retry an enqueue allocation failure without duplicate de
     try server.advanceTimers();
     while (server.dispatchOne()) {}
     try std.testing.expectEqualSlices(i32, &.{9}, probe.sessions[0..probe.count]);
+}
+
+test "shutdown supervisor retries a due timeout after a worker makes mailbox space" {
+    const Probe = struct {
+        const timeout: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(10) } };
+        entered: Io.Event = .unset,
+        sampled: Io.Event = .unset,
+        started: bool = false,
+        responses: usize = 0,
+
+        fn receive(server: *Server, _: u32, userdata: ?*anyopaque, message: Message) void {
+            const probe: *@This() = @ptrCast(@alignCast(userdata.?));
+            if (message.protocol == 1) probe.responses += 1;
+            if (probe.started) return;
+            probe.started = true;
+            probe.entered.set(server.io);
+            probe.sampled.waitTimeout(server.io, timeout) catch @panic("supervisor did not sample the clock");
+        }
+    };
+
+    var clock: ManualClock = .{};
+    var probe: Probe = .{};
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var server = Server.initWithClock(failing.allocator(), std.testing.io, 0, clock.source());
+    defer server.deinit();
+    const service = try server.spawn(Probe.receive, &probe);
+    const capacity = server.handles.lookup(service).?.mailbox.buffer.len;
+    const filler: Message = .{ .source = 0, .session = 0, .protocol = 0, .payload = "" };
+    try server.scheduleTimeout(service, 1, 9);
+    try server.send(service, filler);
+
+    {
+        const worker = try std.Thread.spawn(.{}, Server.runWorker, .{&server});
+        defer worker.join();
+        defer server.stop();
+        defer probe.sampled.set(server.io);
+        try probe.entered.waitTimeout(server.io, Probe.timeout);
+        for (0..capacity) |_| try server.send(service, filler);
+        failing.fail_index = failing.alloc_index;
+        clock.nanoseconds = timer.tick_ns;
+        clock.sampled = &probe.sampled;
+        try server.stopWhenIdle();
+    }
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(1, probe.responses);
 }
 
 test "retirement removes the handle while a worker still owns the C context" {

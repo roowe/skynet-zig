@@ -62,6 +62,8 @@ Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.
 
 同样的两种构建在 Ubuntu 22.04 arm64 上各通过 20 项 Zig 测试和 6 个 C 插件场景，定时器插件各重复 30 轮均通过。macOS 上用上述 ThreadSanitizer 命令运行了全部 20 项 Zig 测试，未报告数据竞争。
 
+阶段 4 审查增加启动线程的重试用例。到期响应遇到邮箱扩容失败时保留定时器，worker 腾出空间后仅投递一次。macOS arm64 上 Debug 和 ReleaseSafe 各通过 21 项 Zig 测试和 6 个 C 插件场景，ThreadSanitizer 下 21 项 Zig 测试通过。
+
 审查补充的 macOS 回归将初始化期间的一次 `DONTCOPY` 发送改为传入 `NULL` context 和显式来源 handle，同时验证初始化线程仍报告主线程 handle。
 
 ## 头文件去向
