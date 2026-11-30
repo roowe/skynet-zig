@@ -29,7 +29,7 @@ pub const Event = struct {
     }
 };
 
-const State = enum { bound, listening, accepted, connecting, stream, closing };
+const State = enum { bound, listening, accepted, connecting, connecting_closing, stream, closing };
 const Write = struct {
     node: List.Node = .{},
     bytes: []u8,
@@ -150,17 +150,21 @@ pub const SocketServer = struct {
         socket.writes.append(&write.node);
     }
 
-    /// Graceful close drains established stream writes before releasing the fd.
+    /// Graceful close drains queued writes, waiting for a pending connect if needed.
     pub fn close(self: *SocketServer, id: i32, shutdown: bool) Error!?Event {
         const socket = self.sockets.getPtr(id) orelse return error.UnknownSocket;
         if (!shutdown and socket.writes.first != null) {
             switch (socket.state) {
+                .connecting => {
+                    socket.state = .connecting_closing;
+                    return null;
+                },
                 .stream => {
                     try self.poller.set(socket.fd, id, .{ .read = false, .write = true });
                     socket.state = .closing;
                     return null;
                 },
-                .closing => return null,
+                .connecting_closing, .closing => return null,
                 else => {},
             }
         }
@@ -186,9 +190,13 @@ pub const SocketServer = struct {
                 }
                 return self.accept(ready.id, socket.fd, socket.owner);
             },
-            .connecting => {
+            .connecting, .connecting_closing => {
                 const failure = try socketError(socket.fd);
                 if (failure != .SUCCESS) return self.finish(ready.id, failure);
+                if (socket.state == .connecting_closing) {
+                    socket.state = .closing;
+                    return self.streamReady(socket, ready);
+                }
                 const peer = try socketAddress(socket.fd, true);
                 try self.poller.set(socket.fd, ready.id, .{ .write = socket.writes.first != null });
                 socket.state = .stream;
@@ -486,6 +494,54 @@ test "loopback TCP drains partial FIFO writes and reads before reclaiming both s
     server.retire(10);
     try expectClosed(listener_fd);
     try std.testing.expect(server.isEmpty());
+}
+
+test "graceful close drains writes queued before connect completes" {
+    const allocator = std.testing.allocator;
+    var server = try SocketServer.init(allocator);
+    defer server.deinit();
+    const listener = try server.listen(10, .{ .ip4 = .loopback(0) }, 8);
+    const listening = try server.start(listener);
+    const client = try server.connect(20, listening.kind.open);
+    const payload = "queued before connect completion";
+    try server.send(client, payload);
+    try std.testing.expectEqual(null, try server.close(client, false));
+    try std.testing.expectError(error.InvalidState, server.send(client, "late"));
+
+    var peer: ?i32 = null;
+    var received: usize = 0;
+    var client_closed = false;
+    var peer_closed = false;
+    while (!client_closed or !peer_closed) {
+        const event = try nextEvent(&server);
+        defer event.deinit(allocator);
+        switch (event.kind) {
+            .accept => |child| {
+                try std.testing.expectEqual(listener, event.id);
+                try std.testing.expectEqual(null, peer);
+                peer = child.id;
+                _ = try server.start(child.id);
+            },
+            .data => |data| {
+                try std.testing.expectEqual(peer.?, event.id);
+                try std.testing.expect(received + data.len <= payload.len);
+                try std.testing.expectEqualSlices(u8, payload[received..][0..data.len], data.allocation[0..data.len]);
+                received += data.len;
+            },
+            .close => {
+                if (event.id == client) {
+                    try std.testing.expect(!client_closed);
+                    client_closed = true;
+                } else {
+                    try std.testing.expectEqual(peer.?, event.id);
+                    try std.testing.expect(!peer_closed);
+                    peer_closed = true;
+                }
+            },
+            else => return error.UnexpectedSocketEvent,
+        }
+    }
+    try std.testing.expectEqual(payload.len, received);
 }
 
 test "a refused nonblocking connect reports failure and releases its descriptor" {

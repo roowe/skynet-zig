@@ -66,6 +66,8 @@ Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.
 
 macOS 的 ThreadSanitizer 在全部 24 项 Zig 测试与另行编译的宿主 socket 插件场景中均未报告数据竞争。`leaks --noContent --atExit` 检查宿主运行 socket 插件后的退出，报告 0 个内存泄漏。
 
+阶段 5 审查补充了连接建立前的优雅关闭用例。连接成功后排空已接受的写入，再发出关闭事件。macOS arm64 上 Debug 和 ReleaseSafe 各通过 25 项 Zig 测试和 7 个 C 插件场景。
+
 阶段 4 审查增加启动线程的重试用例。到期响应遇到邮箱扩容失败时保留定时器，worker 腾出空间后仅投递一次。macOS arm64 上 Debug 和 ReleaseSafe 各通过 21 项 Zig 测试和 6 个 C 插件场景，ThreadSanitizer 下 21 项 Zig 测试通过。
 
 审查补充的 macOS 回归将初始化期间的一次 `DONTCOPY` 发送改为传入 `NULL` context 和显式来源 handle，同时验证初始化线程仍报告主线程 handle。
