@@ -1,4 +1,4 @@
-//! Single-threaded table for numeric service handles.
+//! Table for numeric service handles. The scheduler serializes table access.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const max_local_id = std.math.maxInt(u24);
@@ -40,7 +40,8 @@ pub fn Table(comptime Service: type) type {
             return handle;
         }
 
-        /// Returns a borrowed pointer with no lifetime guarantee beyond retirement.
+        /// Use the pointer under the scheduler lock unless the caller
+        /// independently owns the service (for example, its dispatch turn).
         pub fn lookup(self: *const Self, handle: u32) ?*Service {
             return self.services.get(handle);
         }

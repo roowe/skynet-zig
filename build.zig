@@ -25,7 +25,7 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{
         .name = "skynet-tests",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("skynet-src/skynet_server.zig"),
+            .root_source_file = b.path("skynet-src/skynet_start.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
