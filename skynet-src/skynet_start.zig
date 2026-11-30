@@ -11,12 +11,18 @@ pub fn run(allocator: Allocator, io: Io, name: []const u8, path: [*:0]const u8, 
     defer module.close();
     var server = Server.init(allocator, io, 0);
     defer server.deinit();
+    try server.enableNetwork();
 
     const instance = try module.createInstance();
     _ = try server.spawnC(instance, module.initialize, module.release, args);
     const workers = try Workers.start(allocator, &server, 2);
     defer workers.join();
     errdefer server.stop();
+    const socket_thread = try std.Thread.spawn(.{}, Server.runSockets, .{&server});
+    defer {
+        server.stop();
+        socket_thread.join();
+    }
     try server.stopWhenIdle();
 }
 

@@ -1,4 +1,5 @@
 #include "skynet.h"
+#include "skynet_socket.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,4 +171,125 @@ timer_probe_release(void *instance) {
     check(probe->calls == 2);
     skynet_free(probe);
     puts("timer release");
+}
+
+static const char socket_request[] = "loopback request";
+static const char socket_reply[] = "reply";
+
+struct socket_probe {
+    int listener;
+    int client;
+    int peer;
+    int opened;
+    int closed;
+    size_t request_bytes;
+    size_t reply_bytes;
+};
+
+static int
+receive_socket(struct skynet_context *context, void *userdata, int type, int session,
+               uint32_t source, const void *data, size_t size) {
+    struct socket_probe *probe = userdata;
+    const struct skynet_socket_message *message = data;
+    check(type == PTYPE_SOCKET && session == 0 && source == 0);
+    check(message != NULL && size >= sizeof(*message));
+
+    switch (message->type) {
+    case SKYNET_SOCKET_TYPE_CONNECT:
+        check(message->buffer == NULL);
+        ++probe->opened;
+        if (message->id == probe->listener) {
+            char address[129];
+            const size_t length = size - sizeof(*message);
+            check(length > 0 && length < sizeof(address));
+            memcpy(address, message + 1, length);
+            address[length] = '\0';
+            char *port = strrchr(address, ':');
+            check(port != NULL);
+            *port++ = '\0';
+            check(strcmp(address, "127.0.0.1") == 0);
+            probe->client = skynet_socket_connect(context, address, (int)strtol(port, NULL, 10));
+            check(probe->client > 0);
+        } else if (message->id == probe->client) {
+            char *request = skynet_malloc(sizeof(socket_request) - 1);
+            check(request != NULL);
+            memcpy(request, socket_request, sizeof(socket_request) - 1);
+            check(skynet_socket_send(context, probe->client, request, sizeof(socket_request) - 1) == 0);
+        } else {
+            check(message->id == probe->peer);
+        }
+        break;
+    case SKYNET_SOCKET_TYPE_ACCEPT:
+        check(message->id == probe->listener && message->ud > 0 && message->buffer == NULL);
+        check(probe->peer == 0 && size > sizeof(*message));
+        probe->peer = message->ud;
+        skynet_socket_start(context, probe->peer);
+        break;
+    case SKYNET_SOCKET_TYPE_DATA: {
+        check(message->ud > 0 && message->buffer != NULL && size == sizeof(*message));
+        const size_t bytes = (size_t)message->ud;
+        if (message->id == probe->peer) {
+            check(probe->request_bytes + bytes < sizeof(socket_request));
+            check(memcmp(message->buffer, socket_request + probe->request_bytes, bytes) == 0);
+            probe->request_bytes += bytes;
+            if (probe->request_bytes == sizeof(socket_request) - 1) {
+                struct socket_sendbuffer reply = {
+                    .id = probe->peer, .type = SOCKET_BUFFER_RAWPOINTER,
+                    .buffer = socket_reply, .sz = sizeof(socket_reply) - 1,
+                };
+                check(skynet_socket_sendbuffer(context, &reply) == 0);
+                skynet_socket_close(context, probe->peer);
+            }
+        } else {
+            check(message->id == probe->client && probe->reply_bytes + bytes < sizeof(socket_reply));
+            check(memcmp(message->buffer, socket_reply + probe->reply_bytes, bytes) == 0);
+            probe->reply_bytes += bytes;
+        }
+        skynet_free(message->buffer);
+        break;
+    }
+    case SKYNET_SOCKET_TYPE_CLOSE:
+        check(message->buffer == NULL);
+        ++probe->closed;
+        if (message->id == probe->listener) {
+            check(probe->closed == 3);
+            check(skynet_socket_listen(context, "127.0.0.1", 0, 8) > 0);
+            skynet_command(context, "EXIT", NULL);
+            check(skynet_socket_listen(context, "127.0.0.1", 0, 8) == -1);
+            puts("socket events delivered");
+        } else {
+            check(message->id == probe->client || message->id == probe->peer);
+            if (probe->closed == 2) skynet_socket_shutdown(context, probe->listener);
+        }
+        break;
+    default:
+        check(0);
+    }
+    return 0;
+}
+
+void *
+socket_probe_create(void) {
+    return skynet_calloc(1, sizeof(struct socket_probe));
+}
+
+int
+socket_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
+    struct socket_probe *probe = instance;
+    check(parameter == NULL);
+    skynet_callback(context, probe, receive_socket);
+    probe->listener = skynet_socket_listen(context, "127.0.0.1", 0, 8);
+    check(probe->listener > 0);
+    skynet_socket_start(context, probe->listener);
+    return 0;
+}
+
+void
+socket_probe_release(void *instance) {
+    struct socket_probe *probe = instance;
+    check(probe->opened == 3 && probe->closed == 3);
+    check(probe->request_bytes == sizeof(socket_request) - 1);
+    check(probe->reply_bytes == sizeof(socket_reply) - 1);
+    skynet_free(probe);
+    puts("socket release");
 }
