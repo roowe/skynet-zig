@@ -119,3 +119,55 @@ no_instance_init(void *instance, struct skynet_context *context, const char *par
     (void)parameter;
     abort();
 }
+
+struct timer_probe {
+    uint64_t earliest;
+    int calls;
+};
+
+static int
+receive_timeout(struct skynet_context *context, void *userdata, int type, int session,
+                uint32_t source, const void *data, size_t size) {
+    struct timer_probe *probe = userdata;
+    check(type == PTYPE_RESPONSE && source == 0 && data == NULL && size == 0);
+    ++probe->calls;
+    if (probe->calls == 1) {
+        check(session == 2);
+        probe->earliest = skynet_now() + 2;
+        const char *next = skynet_command(context, "TIMEOUT", "2");
+        check(next != NULL && strcmp(next, "3") == 0);
+        next = skynet_command(context, "TIMEOUT", "100");
+        check(next != NULL && strcmp(next, "4") == 0);
+        puts("immediate");
+    } else {
+        check(probe->calls == 2 && session == 3);
+        check(skynet_now() >= probe->earliest);
+        puts("timer");
+        skynet_command(context, "EXIT", NULL);
+    }
+    return 0;
+}
+
+void *
+timer_probe_create(void) {
+    return skynet_calloc(1, sizeof(struct timer_probe));
+}
+
+int
+timer_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
+    struct timer_probe *probe = instance;
+    check(parameter == NULL);
+    skynet_callback(context, probe, receive_timeout);
+    check(skynet_send(context, 0, 0, PTYPE_TEXT | PTYPE_TAG_ALLOCSESSION, 0, NULL, 0) == 1);
+    const char *session = skynet_command(context, "TIMEOUT", "0");
+    check(session != NULL && strcmp(session, "2") == 0);
+    return 0;
+}
+
+void
+timer_probe_release(void *instance) {
+    struct timer_probe *probe = instance;
+    check(probe->calls == 2);
+    skynet_free(probe);
+    puts("timer release");
+}

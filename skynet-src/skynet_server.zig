@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const handle = @import("skynet_handle.zig");
 const mq = @import("skynet_mq.zig");
+const timer = @import("skynet_timer.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const assert = std.debug.assert;
@@ -32,6 +33,7 @@ pub const Server = struct {
         server: *Server,
         mailbox: mq.Mailbox,
         handler: Handler,
+        timeouts: timer.Wheel.Target = .{},
         retired: bool = false,
     };
     const Handler = union(enum) {
@@ -43,6 +45,7 @@ pub const Server = struct {
             userdata: ?*anyopaque = null,
             session: c_int = 0,
             result: [9:0]u8 = undefined,
+            timeout_result: [11]u8 = undefined,
         },
     };
     const Handles = handle.Table(Context);
@@ -53,18 +56,30 @@ pub const Server = struct {
 
     allocator: Allocator,
     io: Io,
-    // The scheduler lock covers the handle table and all mailbox transitions.
+    clock: timer.Clock,
+    // The scheduler lock covers the timer wheel, handle table and mailbox transitions.
     mutex: Io.Mutex = .init,
     work_available: Io.Condition = .init,
     idle: Io.Condition = .init,
     handles: Handles,
+    timers: timer.Wheel,
     ready: mq.ReadyQueue = .{},
     in_flight: usize = 0,
     stopping: bool = false,
     wait_probe: WaitProbe = if (builtin.is_test) .{} else {},
 
     pub fn init(allocator: Allocator, io: Io, harbor: u8) Server {
-        return .{ .allocator = allocator, .io = io, .handles = Handles.init(allocator, harbor) };
+        return initWithClock(allocator, io, harbor, .{});
+    }
+
+    pub fn initWithClock(allocator: Allocator, io: Io, harbor: u8, source: timer.Clock.Source) Server {
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .clock = timer.Clock.init(io, source),
+            .handles = Handles.init(allocator, harbor),
+            .timers = timer.Wheel.init(allocator),
+        };
     }
 
     /// Drop outstanding messages and release all services without dispatching messages.
@@ -86,6 +101,7 @@ pub const Server = struct {
         while (self.ready.take()) |mailbox| {
             self.destroyContextLocked(@fieldParentPtr("mailbox", mailbox));
         }
+        assert(self.timers.isEmpty());
     }
 
     /// Keep userdata alive until retirement and the end of any running callback.
@@ -169,6 +185,52 @@ pub const Server = struct {
         try self.enqueueLocked(context, queued);
     }
 
+    /// Schedule an empty response. Delays are in centiseconds. Nonpositive
+    /// delays enqueue immediately, and retirement cancels pending entries.
+    pub fn scheduleTimeout(self: *Server, destination: u32, delay: i32, session: i32) SendError!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.stopping) return error.ServerStopped;
+        const context = self.handles.lookup(destination) orelse return error.UnknownHandle;
+        try self.timeoutLocked(context, delay, session);
+    }
+
+    fn timeoutLocked(self: *Server, context: *Context, delay: i32, session: i32) Allocator.Error!void {
+        if (delay <= 0) return self.enqueueTimeoutLocked(context, session);
+
+        const elapsed = self.clock.elapsed(self.io);
+        const tick = elapsed / timer.tick_ns;
+        try self.advanceTimersLocked(tick);
+        // Round a fractional tick up so the full requested duration elapses.
+        const partial_tick: u64 = @intFromBool(elapsed % timer.tick_ns != 0);
+        const deadline = tick + partial_tick + @as(u32, @intCast(delay));
+        const wake_supervisor = self.timers.isEmpty();
+        try self.timers.schedule(&context.timeouts, deadline, session);
+        if (wake_supervisor) self.idle.signal(self.io);
+    }
+
+    /// Sample an injected clock without waiting on real time.
+    pub fn advanceTimers(self: *Server) Allocator.Error!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (!self.stopping) try self.advanceTimersLocked(self.clock.elapsed(self.io) / timer.tick_ns);
+    }
+
+    fn advanceTimersLocked(self: *Server, tick: u64) Allocator.Error!void {
+        while (self.timers.firstDue(tick)) |entry| {
+            const context: *Context = @fieldParentPtr("timeouts", entry.target);
+            try self.enqueueTimeoutLocked(context, entry.session);
+            self.timers.remove(entry);
+        }
+    }
+
+    fn enqueueTimeoutLocked(self: *Server, context: *Context, session: i32) Allocator.Error!void {
+        try self.enqueueLocked(context, .{
+            .message = .{ .source = 0, .session = session, .protocol = 1, .payload = "" },
+            .storage = .absent,
+        });
+    }
+
     /// Invalidate the handle immediately. The dispatcher reclaims the mailbox
     /// once it owns it and any running callback has returned.
     pub fn retire(self: *Server, service: u32) bool {
@@ -180,6 +242,7 @@ pub const Server = struct {
     fn retireLocked(self: *Server, service: u32) bool {
         const context = self.handles.retire(service) orelse return false;
         context.retired = true;
+        self.timers.cancel(&context.timeouts);
         if (self.ready.scheduleIfIdle(&context.mailbox)) self.work_available.signal(self.io);
         return true;
     }
@@ -215,14 +278,28 @@ pub const Server = struct {
         self.stopLocked();
     }
 
-    /// Let workers drain the queue and finish their in-flight turns, then stop.
+    /// Drive the system clock until timers, the ready queue and in-flight work
+    /// have drained, then stop the workers.
     /// Call from outside this server's service entry points.
-    pub fn stopWhenIdle(self: *Server) void {
+    pub fn stopWhenIdle(self: *Server) Io.Cancelable!void {
         assert(active_server != self);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (!self.stopping and !self.isIdleLocked()) {
-            self.idle.waitUncancelable(self.io, &self.mutex);
+        while (!self.stopping) {
+            const tick = self.clock.elapsed(self.io) / timer.tick_ns;
+            self.advanceTimersLocked(tick) catch {
+                // The due entry stays queued. Give workers time to make mailbox space.
+            };
+            if (self.timers.isEmpty()) {
+                if (self.isIdleLocked()) break;
+                self.idle.waitUncancelable(self.io, &self.mutex);
+            } else {
+                const deadline = self.clock.timestamp(tick + 1);
+                self.idle.waitTimeout(self.io, &self.mutex, .{ .deadline = deadline }) catch |err| switch (err) {
+                    error.Timeout => {},
+                    error.Canceled => return error.Canceled,
+                };
+            }
         }
         self.stopLocked();
     }
@@ -313,6 +390,7 @@ pub const Server = struct {
     }
 
     fn destroyContextLocked(self: *Server, context: *Context) void {
+        self.timers.cancel(&context.timeouts);
         while (context.mailbox.pop()) |queued| self.freePayload(queued);
         context.mailbox.deinit();
         if (context.handler == .c) {
@@ -363,6 +441,11 @@ export fn skynet_current_handle() u32 {
     return current_handle;
 }
 
+export fn skynet_now() u64 {
+    const server = active_server orelse return 0;
+    return server.clock.now(server.io);
+}
+
 export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: ?[*:0]const u8) ?[*:0]const u8 {
     const service = fromC(context);
     const name = std.mem.span(command);
@@ -370,8 +453,26 @@ export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: 
         if (parameter) |value| if (value[0] != 0) return null;
         return &service.handler.c.result;
     }
+    if (std.mem.eql(u8, name, "TIMEOUT")) {
+        const value = parameter orelse return null;
+        const delay = std.fmt.parseInt(i32, std.mem.span(value), 10) catch return null;
+        const server = service.server;
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        if (server.stopping or service.retired) return null;
+        const session = nextSessionLocked(service);
+        server.timeoutLocked(service, delay, session) catch return null;
+        const result = std.fmt.bufPrintSentinel(&service.handler.c.timeout_result, "{d}", .{session}, 0) catch unreachable;
+        return result.ptr;
+    }
     if (std.mem.eql(u8, name, "EXIT")) _ = service.server.retire(service.mailbox.handle);
     return null;
+}
+
+fn nextSessionLocked(context: *Server.Context) c_int {
+    const handler = &context.handler.c;
+    handler.session = if (handler.session == std.math.maxInt(c_int)) 1 else handler.session + 1;
+    return handler.session;
 }
 
 export fn skynet_send(
@@ -402,10 +503,8 @@ export fn skynet_send(
 
     var session = supplied_session;
     if (allocsession) {
-        const handler = &(sender orelse return -1).handler.c;
         if (session != 0) return -1;
-        handler.session = if (handler.session == std.math.maxInt(c_int)) 1 else handler.session + 1;
-        session = handler.session;
+        session = nextSessionLocked(sender orelse return -1);
     }
     if (destination == 0) return if (data == null) session else -1;
     const target = server.handles.lookup(destination) orelse return -1;
@@ -423,6 +522,160 @@ export fn skynet_send(
     server.enqueueLocked(target, queued) catch return -1;
     owned = null;
     return session;
+}
+
+const ManualClock = struct {
+    nanoseconds: u64 = 0,
+    sampled: ?*Io.Event = null,
+
+    fn source(self: *const ManualClock) timer.Clock.Source {
+        return .{ .context = self, .read = read };
+    }
+
+    fn read(io: Io, context: ?*const anyopaque) Io.Timestamp {
+        const clock: *const ManualClock = @ptrCast(@alignCast(context.?));
+        if (clock.sampled) |event| event.set(io);
+        return .fromNanoseconds(clock.nanoseconds);
+    }
+};
+
+const TimeoutProbe = struct {
+    sessions: [8]i32 = undefined,
+    count: usize = 0,
+    response_valid: bool = true,
+
+    fn receive(_: *Server, _: u32, userdata: ?*anyopaque, message: Message) void {
+        const self: *TimeoutProbe = @ptrCast(@alignCast(userdata.?));
+        if (message.protocol != 1) return;
+        self.response_valid = self.response_valid and message.source == 0 and message.payload.len == 0;
+        self.sessions[self.count] = message.session;
+        self.count += 1;
+    }
+};
+
+test "manual clock delivers immediate timeouts and respects full delayed duration exactly once" {
+    var clock: ManualClock = .{};
+    var probe: TimeoutProbe = .{};
+    var server = Server.initWithClock(std.testing.allocator, std.testing.io, 0, clock.source());
+    defer server.deinit();
+    const service = try server.spawn(TimeoutProbe.receive, &probe);
+
+    try server.scheduleTimeout(service, 0, 1);
+    try server.scheduleTimeout(service, -2, 2);
+    try std.testing.expect(server.dispatchOne());
+    try std.testing.expect(server.dispatchOne());
+    try std.testing.expect(!server.dispatchOne());
+    try std.testing.expectEqual(2, probe.count);
+
+    clock.nanoseconds = 3 * timer.tick_ns + timer.tick_ns / 2;
+    try server.scheduleTimeout(service, 2, 3);
+    clock.nanoseconds = 6 * timer.tick_ns - 1;
+    try server.advanceTimers();
+    try std.testing.expect(!server.dispatchOne());
+
+    clock.nanoseconds += 1;
+    try server.advanceTimers();
+    try server.advanceTimers();
+    try std.testing.expect(server.dispatchOne());
+    clock.nanoseconds += 2 * timer.tick_ns;
+    try server.advanceTimers();
+    try std.testing.expect(!server.dispatchOne());
+    try std.testing.expectEqualSlices(i32, &.{ 1, 2, 3 }, probe.sessions[0..probe.count]);
+    try std.testing.expect(probe.response_valid);
+}
+
+test "retiring a timer target cancels only its entries even if its handle is reused" {
+    var clock: ManualClock = .{};
+    var retired: TimeoutProbe = .{};
+    var survivor: TimeoutProbe = .{};
+    var replacement: TimeoutProbe = .{};
+    var server = Server.initWithClock(std.testing.allocator, std.testing.io, 0, clock.source());
+    defer server.deinit();
+    const old = try server.spawn(TimeoutProbe.receive, &retired);
+    const other = try server.spawn(TimeoutProbe.receive, &survivor);
+    try server.scheduleTimeout(old, 300, 1);
+    try server.scheduleTimeout(other, 300, 2);
+    try server.scheduleTimeout(old, 301, 3);
+    try std.testing.expect(server.retire(old));
+    try std.testing.expectError(error.UnknownHandle, server.scheduleTimeout(old, 0, 4));
+
+    // Exercise numeric handle reuse without cycling through all local IDs.
+    server.handles.next_local_id = @truncate(old);
+    try std.testing.expectEqual(old, try server.spawn(TimeoutProbe.receive, &replacement));
+    clock.nanoseconds = 302 * timer.tick_ns;
+    try server.advanceTimers();
+    try std.testing.expect(server.dispatchOne());
+    try std.testing.expect(!server.dispatchOne());
+    try std.testing.expectEqualSlices(i32, &.{2}, survivor.sessions[0..survivor.count]);
+    try std.testing.expectEqual(0, retired.count);
+    try std.testing.expectEqual(0, replacement.count);
+}
+
+test "a due timeout can retry an enqueue allocation failure without duplicate delivery" {
+    var clock: ManualClock = .{};
+    var probe: TimeoutProbe = .{};
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var server = Server.initWithClock(failing.allocator(), std.testing.io, 0, clock.source());
+    defer server.deinit();
+    const service = try server.spawn(TimeoutProbe.receive, &probe);
+    const filler: Message = .{ .source = 0, .session = 0, .protocol = 0, .payload = "" };
+    const capacity = server.handles.lookup(service).?.mailbox.buffer.len;
+    for (0..capacity) |_| try server.send(service, filler);
+    try server.scheduleTimeout(service, 1, 9);
+
+    clock.nanoseconds = timer.tick_ns;
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, server.advanceTimers());
+    try std.testing.expect(server.dispatchOne());
+    try server.advanceTimers();
+    try server.advanceTimers();
+    while (server.dispatchOne()) {}
+    try std.testing.expectEqualSlices(i32, &.{9}, probe.sessions[0..probe.count]);
+}
+
+test "shutdown supervisor retries a due timeout after a worker makes mailbox space" {
+    const Probe = struct {
+        const timeout: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(10) } };
+        entered: Io.Event = .unset,
+        sampled: Io.Event = .unset,
+        started: bool = false,
+        responses: usize = 0,
+
+        fn receive(server: *Server, _: u32, userdata: ?*anyopaque, message: Message) void {
+            const probe: *@This() = @ptrCast(@alignCast(userdata.?));
+            if (message.protocol == 1) probe.responses += 1;
+            if (probe.started) return;
+            probe.started = true;
+            probe.entered.set(server.io);
+            probe.sampled.waitTimeout(server.io, timeout) catch @panic("supervisor did not sample the clock");
+        }
+    };
+
+    var clock: ManualClock = .{};
+    var probe: Probe = .{};
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var server = Server.initWithClock(failing.allocator(), std.testing.io, 0, clock.source());
+    defer server.deinit();
+    const service = try server.spawn(Probe.receive, &probe);
+    const capacity = server.handles.lookup(service).?.mailbox.buffer.len;
+    const filler: Message = .{ .source = 0, .session = 0, .protocol = 0, .payload = "" };
+    try server.scheduleTimeout(service, 1, 9);
+    try server.send(service, filler);
+
+    {
+        const worker = try std.Thread.spawn(.{}, Server.runWorker, .{&server});
+        defer worker.join();
+        defer server.stop();
+        defer probe.sampled.set(server.io);
+        try probe.entered.waitTimeout(server.io, Probe.timeout);
+        for (0..capacity) |_| try server.send(service, filler);
+        failing.fail_index = failing.alloc_index;
+        clock.nanoseconds = timer.tick_ns;
+        clock.sampled = &probe.sampled;
+        try server.stopWhenIdle();
+    }
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectEqual(1, probe.responses);
 }
 
 test "retirement removes the handle while a worker still owns the C context" {

@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .linux) host.root_module.linkSystemLibrary("dl", .{});
     if (target.result.os.tag == .macos) {
         // Mach-O dead stripping cannot see references from a future dlopen.
-        for ([_][]const u8{ "_skynet_callback", "_skynet_command", "_skynet_current_handle", "_skynet_send" }) |symbol| {
+        for ([_][]const u8{ "_skynet_callback", "_skynet_command", "_skynet_current_handle", "_skynet_now", "_skynet_send" }) |symbol| {
             host.forceUndefinedSymbol(symbol);
         }
     }
@@ -69,6 +69,10 @@ pub fn build(b: *std.Build) void {
     create_failure.expectExitCode(1);
     create_failure.expectStdErrMatch("ModuleCreateFailed");
     test_step.dependOn(&create_failure.step);
+
+    const timeouts = runPlugin(b, host, plugin, "timer_probe");
+    timeouts.expectStdOutEqual("immediate\ntimer\ntimer release\n");
+    test_step.dependOn(&timeouts.step);
 }
 
 fn runPlugin(b: *std.Build, host: *std.Build.Step.Compile, plugin: *std.Build.Step.Compile, name: []const u8) *std.Build.Step.Run {
