@@ -15,8 +15,9 @@ pub fn run(allocator: Allocator, io: Io, name: []const u8, path: [*:0]const u8, 
     const instance = try module.createInstance();
     _ = try server.spawnC(instance, module.initialize, module.release, args);
     const workers = try Workers.start(allocator, &server, 2);
-    server.stopWhenIdle();
-    workers.join();
+    defer workers.join();
+    errdefer server.stop();
+    try server.stopWhenIdle();
 }
 
 const Workers = struct {
@@ -118,7 +119,7 @@ test "parked workers wake on a new message and all join after stop" {
     try server.send(destination, test_message);
     try received.waitTimeout(server.io, test_timeout);
     try server.awaitParkedWorkersForTest(2, test_timeout);
-    server.stopWhenIdle();
+    try server.stopWhenIdle();
     try std.testing.expectError(error.ServerStopped, server.send(destination, test_message));
 }
 
