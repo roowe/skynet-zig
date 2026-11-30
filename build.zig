@@ -42,6 +42,7 @@ pub fn build(b: *std.Build) void {
     plugin.root_module.addIncludePath(b.path("tests/upstream-skynet"));
     plugin.root_module.addCSourceFile(.{ .file = b.path("tests/abi_probe.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     plugin.linker_allow_shlib_undefined = true;
+    b.installArtifact(plugin);
 
     const dispatch = runPlugin(b, host, plugin, "test.abi_probe");
     dispatch.addArg("deliver");
