@@ -18,6 +18,7 @@ pub const Message = struct {
 pub const Envelope = struct {
     message: Message,
     storage: enum { zig, libc, absent } = .zig,
+    socket_buffer: ?*anyopaque = null,
 };
 
 pub const Mailbox = struct {

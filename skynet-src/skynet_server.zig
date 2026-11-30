@@ -3,6 +3,8 @@ const builtin = @import("builtin");
 const std = @import("std");
 const handle = @import("skynet_handle.zig");
 const mq = @import("skynet_mq.zig");
+const net = @import("socket_server.zig");
+const socket_message = @import("skynet_socket.zig");
 const timer = @import("skynet_timer.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -27,6 +29,7 @@ pub const Server = struct {
     /// A callback owns its service's dispatch turn until it returns.
     pub const Callback = *const fn (*Server, u32, ?*anyopaque, Message) void;
     pub const SendError = Allocator.Error || error{ UnknownHandle, ServerStopped };
+    pub const SocketError = net.Error || error{ UnknownHandle, ServerStopped, NetworkUnavailable };
     const SpawnError = Allocator.Error || error{ HandleExhausted, ServerStopped };
 
     const Context = struct {
@@ -57,12 +60,14 @@ pub const Server = struct {
     allocator: Allocator,
     io: Io,
     clock: timer.Clock,
-    // The scheduler lock covers the timer wheel, handle table and mailbox transitions.
+    // The scheduler lock covers the timer wheel, handle table, mailboxes and socket state.
     mutex: Io.Mutex = .init,
     work_available: Io.Condition = .init,
     idle: Io.Condition = .init,
     handles: Handles,
     timers: timer.Wheel,
+    sockets: ?net.SocketServer = null,
+    socket_failure: ?net.Error = null,
     ready: mq.ReadyQueue = .{},
     in_flight: usize = 0,
     stopping: bool = false,
@@ -82,6 +87,12 @@ pub const Server = struct {
         };
     }
 
+    /// Install the reactor before starting workers or creating services.
+    pub fn enableNetwork(self: *Server) net.Error!void {
+        assert(self.sockets == null);
+        self.sockets = try net.SocketServer.init(self.allocator);
+    }
+
     /// Drop outstanding messages and release all services without dispatching messages.
     /// Call after workers and any other callers have stopped using the server.
     pub fn deinit(self: *Server) void {
@@ -93,6 +104,7 @@ pub const Server = struct {
         defer self.mutex.unlock(self.io);
         assert(self.in_flight == 0);
         self.stopLocked();
+        defer if (self.sockets) |*sockets| sockets.deinit();
 
         var contexts = self.handles.valueIterator();
         while (contexts.next()) |entry| _ = self.ready.scheduleIfIdle(&entry.*.mailbox);
@@ -243,6 +255,7 @@ pub const Server = struct {
         const context = self.handles.retire(service) orelse return false;
         context.retired = true;
         self.timers.cancel(&context.timeouts);
+        if (self.sockets) |*sockets| sockets.retire(service);
         if (self.ready.scheduleIfIdle(&context.mailbox)) self.work_available.signal(self.io);
         return true;
     }
@@ -271,6 +284,97 @@ pub const Server = struct {
         }
     }
 
+    /// Blocking kernel waits run outside the scheduler lock.
+    pub fn runSockets(self: *Server) void {
+        const poller = self.sockets.?.poller;
+        while (true) {
+            const readiness = poller.wait(-1);
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.stopping) return;
+            const ready = (readiness catch |err| {
+                self.failSocketsLocked(err);
+                return;
+            }).?;
+            const event = self.sockets.?.handle(ready) catch |err| {
+                self.failSocketsLocked(err);
+                return;
+            };
+            if (event) |message| {
+                self.forwardSocketEventLocked(message) catch |err| {
+                    self.failSocketsLocked(err);
+                    return;
+                };
+            }
+        }
+    }
+
+    pub fn listenSocket(self: *Server, owner: *CContext, address: net.Address, backlog: u31) SocketError!i32 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = try self.socketServerLocked(owner);
+        return sockets.listen(fromC(owner).mailbox.handle, address, backlog);
+    }
+
+    pub fn connectSocket(self: *Server, owner: *CContext, address: net.Address) SocketError!i32 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = try self.socketServerLocked(owner);
+        return sockets.connect(fromC(owner).mailbox.handle, address);
+    }
+
+    pub fn sendSocket(self: *Server, owner: *CContext, id: i32, bytes: []const u8) SocketError!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = try self.socketServerLocked(owner);
+        if (!sockets.owns(fromC(owner).mailbox.handle, id)) return error.UnknownSocket;
+        try sockets.send(id, bytes);
+    }
+
+    pub fn startSocket(self: *Server, owner: *CContext, id: i32) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = self.socketServerLocked(owner) catch return;
+        if (!sockets.owns(fromC(owner).mailbox.handle, id)) return;
+        const event = sockets.start(id) catch |err| {
+            if (err != error.InvalidState) self.failSocketsLocked(err);
+            return;
+        };
+        self.forwardSocketEventLocked(event) catch |err| self.failSocketsLocked(err);
+    }
+
+    pub fn closeSocket(self: *Server, owner: *CContext, id: i32, shutdown: bool) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = self.socketServerLocked(owner) catch return;
+        if (!sockets.owns(fromC(owner).mailbox.handle, id)) return;
+        const event = sockets.close(id, shutdown) catch |err| {
+            self.failSocketsLocked(err);
+            return;
+        };
+        if (event) |message| self.forwardSocketEventLocked(message) catch |err| self.failSocketsLocked(err);
+    }
+
+    fn socketServerLocked(self: *Server, owner: *CContext) SocketError!*net.SocketServer {
+        if (self.stopping) return error.ServerStopped;
+        const context = fromC(owner);
+        if (self.handles.lookup(context.mailbox.handle) != context) return error.UnknownHandle;
+        return if (self.sockets) |*sockets| sockets else error.NetworkUnavailable;
+    }
+
+    fn forwardSocketEventLocked(self: *Server, event: net.Event) Allocator.Error!void {
+        defer event.deinit(self.allocator);
+        const context = self.handles.lookup(event.owner).?;
+        const queued = try socket_message.encode(event);
+        errdefer self.freePayload(queued);
+        try self.enqueueLocked(context, queued);
+    }
+
+    fn failSocketsLocked(self: *Server, failure: net.Error) void {
+        self.socket_failure = failure;
+        self.stopLocked();
+    }
+
     /// Stop idle workers immediately. In-flight turns finish before joining.
     pub fn stop(self: *Server) void {
         self.mutex.lockUncancelable(self.io);
@@ -278,10 +382,9 @@ pub const Server = struct {
         self.stopLocked();
     }
 
-    /// Drive the system clock until timers, the ready queue and in-flight work
-    /// have drained, then stop the workers.
+    /// Drive the clock until timers, sockets, and scheduler work have drained.
     /// Call from outside this server's service entry points.
-    pub fn stopWhenIdle(self: *Server) Io.Cancelable!void {
+    pub fn stopWhenIdle(self: *Server) (net.Error || Io.Cancelable)!void {
         assert(active_server != self);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -302,15 +405,19 @@ pub const Server = struct {
             }
         }
         self.stopLocked();
+        if (self.socket_failure) |failure| return failure;
     }
 
     fn stopLocked(self: *Server) void {
+        if (self.stopping) return;
         self.stopping = true;
+        if (self.sockets) |*sockets| sockets.wake();
         self.work_available.broadcast(self.io);
         self.idle.broadcast(self.io);
     }
 
     fn isIdleLocked(self: *Server) bool {
+        if (self.sockets) |*sockets| if (!sockets.isEmpty()) return false;
         return self.in_flight == 0 and self.ready.isEmpty();
     }
 
@@ -342,12 +449,12 @@ pub const Server = struct {
                 continue;
             }
 
-            const queued = mailbox.pop() orelse continue;
+            var queued = mailbox.pop() orelse continue;
             const handler = context.handler;
             self.in_flight += 1;
             // A dispatching mailbox cannot be queued or destroyed by another worker.
             self.mutex.unlock(self.io);
-            const retained = self.deliver(context, handler, queued);
+            const retained = self.deliver(context, handler, &queued);
             self.mutex.lockUncancelable(self.io);
             if (!retained) self.freePayload(queued);
             if (context.retired) {
@@ -361,7 +468,7 @@ pub const Server = struct {
         return false;
     }
 
-    fn deliver(self: *Server, context: *Context, handler: Handler, queued: mq.Envelope) bool {
+    fn deliver(self: *Server, context: *Context, handler: Handler, queued: *mq.Envelope) bool {
         const previous = current_handle;
         current_handle = context.mailbox.handle;
         defer current_handle = previous;
@@ -375,6 +482,7 @@ pub const Server = struct {
                     .absent => null,
                     .zig => unreachable,
                 };
+                queued.socket_buffer = null;
                 return callback(@ptrCast(context), c.userdata, message.protocol, message.session, message.source, data, message.payload.len) != 0;
             },
         }
@@ -382,6 +490,7 @@ pub const Server = struct {
     }
 
     fn freePayload(self: *Server, queued: mq.Envelope) void {
+        if (queued.socket_buffer) |buffer| std.c.free(buffer);
         switch (queued.storage) {
             .zig => self.allocator.free(queued.message.payload),
             .libc => std.c.free(@constCast(queued.message.payload.ptr)),
@@ -425,6 +534,10 @@ fn copyCPayload(bytes: []const u8) Allocator.Error![]const u8 {
 
 fn fromC(context: *CContext) *Server.Context {
     return @ptrCast(@alignCast(context));
+}
+
+pub fn socketService(context: *CContext) *Server {
+    return fromC(context).server;
 }
 
 export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {

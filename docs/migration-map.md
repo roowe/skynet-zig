@@ -16,7 +16,7 @@
 | `service-src/` | 原版 C 服务；可作为 ABI 与动态装载的对照 |
 | `examples/` | 原版示例应用、客户端与启动配置 |
 
-内核重写未引入原版 C 内核或 `3rd/`。C 插件测试原样保留基线的 [`skynet.h`](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet.h) 和 [`skynet_malloc.h`](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_malloc.h)，位于 [`tests/upstream-skynet/`](../tests/upstream-skynet)，适用上游许可。Lua 与原版上层的构建依赖在接入阶段按基线版本处理。
+内核重写未引入原版 C 内核或 `3rd/`。C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保留基线的 `skynet.h`、`skynet_malloc.h`、`skynet_socket.h`、`socket_buffer.h` 和 `socket_info.h`，适用上游许可。各文件来源见下方头文件表。Lua 与原版上层的构建依赖在接入阶段按基线版本处理。
 
 状态为 **未开始 / 部分 / 通过 / 暂缓**。只有该行约定范围已经实现且有测试证据才标「通过」。同一文件跨阶段实现时，注明已通过与剩余的行为；暂缓不计入已迁移。
 
@@ -40,11 +40,11 @@
 | [skynet-src/skynet_module.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_module.c) | [`skynet-src/skynet_module.zig`](../skynet-src/skynet_module.zig) | 2 / 6 | 从指定路径加载 C 模块，解析必需的 `_init` 和可选的 `_create`、`_release`。待接原版模块搜索路径、缓存与 `_signal`。 | 部分 |
 | [skynet-src/skynet_monitor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.c) | `skynet-src/skynet_monitor.zig` | 6 | 观察 worker 进展 | 未开始 |
 | [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | FIFO、回绕扩容和多 worker 邮箱交接已通过。Server 的调度锁保护就绪队列与邮箱状态。待接过载报告。 | 部分 |
-| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–4 / 6–7 | 多 worker 分发、在途上下文、C 发送与 `TIMEOUT` 已通过。到期事件通过邮箱分发，注销会取消未投递定时器。其他宿主接口、退出错误回包和网络待接入。 | 部分 |
-| [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | `skynet-src/skynet_socket.zig` | 5 | socket 事件转换为服务消息 | 未开始 |
-| [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | [`skynet-src/skynet_start.zig`](../skynet-src/skynet_start.zig) | 2–4 / 6 | 单节点默认启动两个 worker，由启动线程驱动单调时钟。定时器、队列和在途工作清空后唤醒并等待 worker 退出。待接原版 worker 配置、日志服务、I/O 和守护进程。 | 部分 |
+| [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–7 | 多 worker、在途上下文、C 发送、定时器和本地 TCP 事件投递已通过。注销会取消待处理定时器并关闭服务的 socket。其他宿主接口、退出错误回包和跨节点路由待接入。 | 部分 |
+| [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | [`skynet-src/skynet_socket.zig`](../skynet-src/skynet_socket.zig) | 5 | TCP 事件转换为上游布局的 `PTYPE_SOCKET`。C 已接入 listen、connect、start、sendbuffer、close、shutdown。其余控制、UDP、统计和 Lua 对接待迁移。 | 部分 |
+| [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | [`skynet-src/skynet_start.zig`](../skynet-src/skynet_start.zig) | 2–5 / 6 | 单节点启动两个 worker 和一个 socket 线程，由启动线程驱动单调时钟。关闭时通过管道唤醒 socket 线程并等待全部线程退出。待接原版配置、日志服务和守护进程。 | 部分 |
 | [skynet-src/skynet_timer.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.c) | [`skynet-src/skynet_timer.zig`](../skynet-src/skynet_timer.zig) | 4 / 6 | 单调时钟、10 毫秒 tick、近轮加四层和 32 位轮索引回绕已通过。正延迟按完整请求时长向上对齐，注销时取消待处理事件。启动时间与线程 CPU 计时留待日志、监控接入。 | 部分 |
-| [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | `skynet-src/socket_server.zig` | 5 | fd、事件轮询、连接与缓冲生命周期 | 未开始 |
+| [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | [`skynet-src/socket_server.zig`](../skynet-src/socket_server.zig) | 5 | TCP 数字地址监听与连接、非阻塞接收、FIFO 续写、排空关闭及 fd 回收已通过。当前收到 EOF 时关闭连接。DNS、UDP、半关闭和写优先级待接入。 | 部分 |
 
 Handle 验收在 macOS arm64、Zig 0.17.1 上运行 `ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" zig build test --summary all`，以及加上 `-Doptimize=ReleaseSafe` 的同一命令。两种模式各通过 7 项测试。Handle 的 4 项覆盖注册与查询、注销后失效、扩容、编号回绕和分配失败后的重试。
 
@@ -62,13 +62,19 @@ Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.
 
 同样的两种构建在 Ubuntu 22.04 arm64 上各通过 20 项 Zig 测试和 6 个 C 插件场景，定时器插件各重复 30 轮均通过。macOS 上用上述 ThreadSanitizer 命令运行了全部 20 项 Zig 测试，未报告数据竞争。
 
+阶段 5 使用相同的 macOS arm64 Debug、ReleaseSafe 命令，各通过 24 项 Zig 测试和 7 个 C 插件场景。Ubuntu 22.04 arm64 运行 `aarch64-linux-gnu.2.35` 交叉构建产物，两种模式各通过同样的测试，socket 插件各重复 30 轮通过。两端的 TCP IPv4 回环用例验证监听和连接、实际短写、有序续写和分段读取、拒绝连接、优雅关闭、注销和 fd 回收。插件通过上游头文件验证邮箱收到连接、接受、数据和关闭事件。
+
+macOS 的 ThreadSanitizer 在全部 24 项 Zig 测试与另行编译的宿主 socket 插件场景中均未报告数据竞争。`leaks --noContent --atExit` 检查宿主运行 socket 插件后的退出，报告 0 个内存泄漏。
+
+阶段 5 审查补充了连接建立前的优雅关闭用例。连接成功后排空已接受的写入，再发出关闭事件。macOS arm64 上 Debug 和 ReleaseSafe 各通过 25 项 Zig 测试和 7 个 C 插件场景。
+
 阶段 4 审查增加启动线程的重试用例。到期响应遇到邮箱扩容失败时保留定时器，worker 腾出空间后仅投递一次。macOS arm64 上 Debug 和 ReleaseSafe 各通过 21 项 Zig 测试和 6 个 C 插件场景，ThreadSanitizer 下 21 项 Zig 测试通过。
 
 审查补充的 macOS 回归将初始化期间的一次 `DONTCOPY` 发送改为传入 `NULL` context 和显式来源 handle，同时验证初始化线程仍报告主线程 handle。
 
 ## 头文件去向
 
-以下是规划，不表示已有 Zig 文件。只含声明的头文件按职责归入 Zig 模块；含独立逻辑的头文件保留映射或注明替代。
+下表记录当前实现和后续映射。只含声明的头文件按职责归入 Zig 模块，含独立逻辑的头文件保留映射或注明替代。
 
 | 上游头文件 | 计划去向 |
 | --- | --- |
@@ -92,10 +98,10 @@ Linux arm64 的宿主、插件和测试程序交叉编译到 `aarch64-linux-gnu.
 | [skynet-src/skynet_server.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.h) | 归入 `skynet-src/skynet_server.zig` |
 | [skynet-src/skynet_socket.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.h) | 归入 `skynet-src/skynet_socket.zig` |
 | [skynet-src/skynet_timer.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.h) | 归入 `skynet-src/skynet_timer.zig` |
-| [skynet-src/socket_buffer.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_buffer.h) | 保留独立边界时对应 `skynet-src/socket_buffer.zig` |
-| [skynet-src/socket_epoll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_epoll.h) | 保留独立边界时对应 `skynet-src/socket_epoll.zig` |
+| [skynet-src/socket_buffer.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_buffer.h) | C 布局归入 [`skynet-src/skynet_socket.zig`](../skynet-src/skynet_socket.zig)，内部写缓冲由 `socket_server.zig` 持有 |
+| [skynet-src/socket_epoll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_epoll.h) | [`skynet-src/socket_epoll.zig`](../skynet-src/socket_epoll.zig) 提供 Linux 电平触发事件 |
 | [skynet-src/socket_info.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_info.h) | 保留独立边界时对应 `skynet-src/socket_info.zig` |
-| [skynet-src/socket_kqueue.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_kqueue.h) | 保留独立边界时对应 `skynet-src/socket_kqueue.zig` |
-| [skynet-src/socket_poll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_poll.h) | 保留独立边界时对应 `skynet-src/socket_poll.zig` |
+| [skynet-src/socket_kqueue.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_kqueue.h) | [`skynet-src/socket_kqueue.zig`](../skynet-src/socket_kqueue.zig) 提供 macOS 电平触发事件 |
+| [skynet-src/socket_poll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_poll.h) | [`skynet-src/socket_poll.zig`](../skynet-src/socket_poll.zig) 统一就绪事件与后端选择 |
 | [skynet-src/socket_server.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.h) | 归入 `skynet-src/socket_server.zig` |
 | [skynet-src/spinlock.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/spinlock.h) | 基于实测决定保留独立模块或用标准库同步原语 |
