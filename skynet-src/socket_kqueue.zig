@@ -36,6 +36,14 @@ pub const Poller = struct {
         });
     }
 
+    pub fn remove(self: Poller, fd: c.fd_t) void {
+        for ([_]i16{ c.EVFILT.READ, c.EVFILT.WRITE }) |filter| {
+            var event = change(fd, 0, filter, false);
+            event.flags = c.EV.DELETE;
+            self.submit(&.{event}) catch {};
+        }
+    }
+
     fn change(fd: c.fd_t, id: i32, filter: i16, enabled: bool) c.Kevent {
         return .{
             .ident = @intCast(fd),

@@ -13,7 +13,9 @@ zig build test
 
 用 `./zig-out/bin/skynet <config-file>` 读取原版 Lua 启动配置。可按 `cpath` 启动 C 服务，也可用 `bootstrap = "snlua <service> [args]"` 通过原版加载器启动 Lua 服务。运行中的服务可通过 `skynet.launch` 创建子服务。将原版 launcher 注册为 `.launcher` 后，Lua 服务可通过 `skynet.newservice` 等待子服务初始化，并通过本地名称调用它。
 
-Lua 服务内置 `lpeg` 和 `sproto.core`。原版 `examples/protoloader.lua` 在初始化时编译并保存示例协议。等 `skynet.newservice("protoloader")` 返回后，其他服务即可按槽位读取协议并编解码报文。官方 `examples/config` 的主服务已运行到创建 `console`，此处还缺少 `skynet.socketdriver`。
+Lua 服务内置 `lpeg` 和 `sproto.core`。原版 `examples/protoloader.lua` 在初始化时编译并保存示例协议。等 `skynet.newservice("protoloader")` 返回后，其他服务即可按槽位读取协议并编解码报文。
+
+原版 `skynet.socket` 可以监听和连接 TCP 数字地址，将接受的连接交给另一个 Lua 服务，并暂停、恢复、读写和关闭连接。运行官方 `examples/config` 时，`cmaster` 和 `cslave` 已能在本地建立 TCP 连接。继续启动还需要 `harbor` 服务和 `debug_console` 依赖的 `skynet.memory`。
 
 也可以用 `./zig-out/bin/skynet <module> <library-path> [parameter]` 直接启动已编译的 C 服务，此模式默认使用两个 worker。运行时测试会用固定基线的原版头文件构建并加载 C 测试插件。
 

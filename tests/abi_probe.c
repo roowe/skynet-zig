@@ -224,16 +224,12 @@ receive_socket(struct skynet_context *context, void *userdata, int type, int ses
         check(message->buffer == NULL);
         ++probe->opened;
         if (message->id == probe->listener) {
-            char address[129];
-            const size_t length = size - sizeof(*message);
-            check(length > 0 && length < sizeof(address));
-            memcpy(address, message + 1, length);
-            address[length] = '\0';
-            char *port = strrchr(address, ':');
-            check(port != NULL);
-            *port++ = '\0';
-            check(strcmp(address, "127.0.0.1") == 0);
-            probe->client = skynet_socket_connect(context, address, (int)strtol(port, NULL, 10));
+            if (message->ud == 0) {
+                check(size == sizeof(*message) + 5 && memcmp(message + 1, "start", 5) == 0);
+                break;
+            }
+            check(size == sizeof(*message) + 9 && memcmp(message + 1, "127.0.0.1", 9) == 0);
+            probe->client = skynet_socket_connect(context, "127.0.0.1", message->ud);
             check(probe->client > 0);
         } else if (message->id == probe->client) {
             char *request = skynet_malloc(sizeof(socket_request) - 1);
@@ -312,7 +308,7 @@ socket_probe_init(void *instance, struct skynet_context *context, const char *pa
 void
 socket_probe_release(void *instance) {
     struct socket_probe *probe = instance;
-    check(probe->opened == 3 && probe->closed == 3);
+    check(probe->opened == 4 && probe->closed == 3);
     check(probe->request_bytes == sizeof(socket_request) - 1);
     check(probe->reply_bytes == sizeof(socket_reply) - 1);
     skynet_free(probe);
