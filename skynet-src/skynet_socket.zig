@@ -15,6 +15,11 @@ pub const Message = extern struct {
     buffer: ?*anyopaque,
 };
 
+// Link the original unpacker while UDP events are unavailable.
+export fn skynet_socket_udp_address(_: *const Message, _: *c_int) ?[*]const u8 {
+    return null;
+}
+
 const SendBuffer = extern struct {
     id: c_int,
     type: c_int,
@@ -27,8 +32,11 @@ const buffer_rawpointer = 2;
 pub fn encode(event: net.Event) Allocator.Error!mq.Envelope {
     var address_text: [128]u8 = undefined;
     const text: []const u8 = switch (event.kind) {
-        .open => |address| std.fmt.bufPrint(&address_text, "{f}", .{address}) catch unreachable,
-        .accept => |accepted| std.fmt.bufPrint(&address_text, "{f}", .{accepted.address}) catch unreachable,
+        .listen, .open => |address| net.formatAddress(&address_text, address, false),
+        .started => "start",
+        .transferred => "transfer",
+        .binding => "binding",
+        .accept => |accepted| net.formatAddress(&address_text, accepted.address, true),
         .failed => |err| blk: {
             const description = std.mem.span(strerror(@backingInt(err)));
             break :blk description[0..@min(description.len, 128)];
@@ -51,7 +59,11 @@ pub fn encode(event: net.Event) Allocator.Error!mq.Envelope {
             const buffer: [*]u8 = @ptrCast(header.buffer.?);
             @memcpy(buffer[0..data.len], data.allocation[0..data.len]);
         },
-        .open => header.type = 2,
+        .listen => |address| {
+            header.type = 2;
+            header.ud = address.getPort();
+        },
+        .open, .started, .transferred, .binding => header.type = 2,
         .close => header.type = 3,
         .accept => |accepted| {
             header.type = 4;
@@ -87,6 +99,14 @@ export fn skynet_socket_start(context: *runtime.CContext, id: c_int) void {
 }
 
 export fn skynet_socket_sendbuffer(context: ?*runtime.CContext, buffer: *const SendBuffer) c_int {
+    return sendBuffer(context, buffer, false);
+}
+
+export fn skynet_socket_sendbuffer_lowpriority(context: ?*runtime.CContext, buffer: *const SendBuffer) c_int {
+    return sendBuffer(context, buffer, true);
+}
+
+fn sendBuffer(context: ?*runtime.CContext, buffer: *const SendBuffer, low_priority: bool) c_int {
     defer if (buffer.type == buffer_memory) c.free(@constCast(buffer.buffer));
     if (buffer.type != buffer_memory and buffer.type != buffer_rawpointer) return -1;
     if (buffer.sz > std.math.maxInt(isize)) return -1;
@@ -97,8 +117,20 @@ export fn skynet_socket_sendbuffer(context: ?*runtime.CContext, buffer: *const S
     else
         return -1;
     const owner = context orelse return -1;
-    runtime.socketService(owner).sendSocket(owner, buffer.id, bytes) catch return -1;
+    runtime.socketService(owner).sendSocket(owner, buffer.id, bytes, low_priority) catch return -1;
     return 0;
+}
+
+export fn skynet_socket_bind(context: *runtime.CContext, fd: c_int) c_int {
+    return runtime.socketService(context).bindSocket(context, fd) catch -1;
+}
+
+export fn skynet_socket_pause(context: *runtime.CContext, id: c_int) void {
+    runtime.socketService(context).pauseSocket(context, id);
+}
+
+export fn skynet_socket_nodelay(context: *runtime.CContext, id: c_int) void {
+    runtime.socketService(context).nodelaySocket(context, id);
 }
 
 export fn skynet_socket_close(context: *runtime.CContext, id: c_int) void {

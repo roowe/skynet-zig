@@ -25,10 +25,15 @@ pub const Poller = struct {
         try self.control(EPOLL.CTL_MOD, fd, id, interest);
     }
 
+    pub fn remove(self: Poller, fd: c.fd_t) void {
+        _ = c.epoll_ctl(self.fd, EPOLL.CTL_DEL, fd, null);
+    }
+
     fn control(self: Poller, operation: c_uint, fd: c.fd_t, id: i32, interest: poll.Interest) error{PollFailed}!void {
         var event: c.epoll_event = .{
             .events = (if (interest.read) @as(u32, EPOLL.IN | EPOLL.RDHUP) else 0) |
-                (if (interest.write) @as(u32, EPOLL.OUT) else 0),
+                (if (interest.write) @as(u32, EPOLL.OUT) else 0) |
+                (if (!interest.read and !interest.write) @as(u32, EPOLL.ONESHOT) else 0),
             .data = .{ .u64 = @intCast(id) },
         };
         if (c.epoll_ctl(self.fd, operation, fd, &event) < 0) return error.PollFailed;

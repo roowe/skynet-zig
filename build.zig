@@ -42,6 +42,7 @@ pub fn build(b: *std.Build) void {
         "lualib-src/sproto/lsproto.c",
         "lualib-src/sproto/sproto.c",
         "compat/skynet_error_varargs.c",
+        "compat/lua_socketdriver.c",
     } });
     host.root_module.addCSourceFiles(.{
         .root = baseline.path("3rd/lpeg"),
@@ -173,6 +174,15 @@ pub fn build(b: *std.Build) void {
     protocols.addFileArg(configs.addCopyFile(b.path("tests/config/protocols.lua"), "conf/protocols.lua"));
     protocols.expectStdOutEqual("example protocols passed\n");
     test_step.dependOn(&protocols.step);
+
+    const tcp = b.addRunArtifact(host);
+    tcp.setName("exchange TCP data between Lua services through the original socket library");
+    tcp.setCwd(configs.getDirectory());
+    tcp.addFileArg(configs.add("conf/lua-tcp", "include 'local-services.lua'\nbootstrap = 'snlua tcp'\n"));
+    tcp.setStdIn(.{ .bytes = "socket stdin\n" });
+    tcp.expectStdOutEqual("lua TCP passed\n");
+    tcp.expectStdErrMatch("Resume socket");
+    test_step.dependOn(&tcp.step);
 
     for ([_]struct { name: []const u8, setting: []const u8, diagnostic: []const u8, output: []const u8 = "" }{
         .{ .name = "missing-loader", .setting = "lualoader = './missing-loader.lua'", .diagnostic = "cannot open ./missing-loader.lua" },

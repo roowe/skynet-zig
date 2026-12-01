@@ -309,6 +309,7 @@ pub const Server = struct {
                 self.failSocketsLocked(err);
                 return;
             }).?;
+            self.sockets.?.tick = self.clock.now(self.io);
             const event = self.sockets.?.handle(ready) catch |err| {
                 self.failSocketsLocked(err);
                 return;
@@ -326,34 +327,63 @@ pub const Server = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const sockets = try self.socketServerLocked(owner);
-        return sockets.listen(fromC(owner).mailbox.handle, address, backlog);
+        const event = try sockets.listen(contextHandle(owner), address, backlog);
+        errdefer _ = sockets.close(event.id, true) catch unreachable;
+        try self.forwardSocketEventLocked(event);
+        return event.id;
     }
 
     pub fn connectSocket(self: *Server, owner: *CContext, address: net.Address) SocketError!i32 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const sockets = try self.socketServerLocked(owner);
-        return sockets.connect(fromC(owner).mailbox.handle, address);
+        return sockets.connect(contextHandle(owner), address);
     }
 
-    pub fn sendSocket(self: *Server, owner: *CContext, id: i32, bytes: []const u8) SocketError!void {
+    pub fn bindSocket(self: *Server, owner: *CContext, fd: c_int) SocketError!i32 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = try self.socketServerLocked(owner);
+        const event = try sockets.bindFd(contextHandle(owner), fd);
+        errdefer if (event.kind == .binding) {
+            _ = sockets.close(event.id, true) catch unreachable;
+        };
+        try self.forwardSocketEventLocked(event);
+        return event.id;
+    }
+
+    pub fn sendSocket(self: *Server, owner: *CContext, id: i32, bytes: []const u8, low_priority: bool) SocketError!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const sockets = try self.socketServerLocked(owner);
         if (!sockets.owns(fromC(owner).mailbox.handle, id)) return error.UnknownSocket;
-        try sockets.send(id, bytes);
+        try sockets.send(id, bytes, low_priority);
     }
 
     pub fn startSocket(self: *Server, owner: *CContext, id: i32) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const sockets = self.socketServerLocked(owner) catch return;
-        if (!sockets.owns(fromC(owner).mailbox.handle, id)) return;
-        const event = sockets.start(id) catch |err| {
-            if (err != error.InvalidState) self.failSocketsLocked(err);
-            return;
+        const event = sockets.start(contextHandle(owner), id) catch |err| switch (err) {
+            error.UnknownSocket, error.InvalidState => net.Event{ .id = id, .owner = contextHandle(owner), .kind = .{ .failed = .BADF } },
+            else => return self.failSocketsLocked(err),
         };
-        self.forwardSocketEventLocked(event) catch |err| self.failSocketsLocked(err);
+        if (event) |message| self.forwardSocketEventLocked(message) catch |err| self.failSocketsLocked(err);
+    }
+
+    pub fn pauseSocket(self: *Server, owner: *CContext, id: i32) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = self.socketServerLocked(owner) catch return;
+        if (sockets.owns(contextHandle(owner), id))
+            sockets.pause(id) catch |err| self.failSocketsLocked(err);
+    }
+
+    pub fn nodelaySocket(self: *Server, owner: *CContext, id: i32) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const sockets = self.socketServerLocked(owner) catch return;
+        if (sockets.owns(contextHandle(owner), id)) sockets.nodelay(id);
     }
 
     pub fn closeSocket(self: *Server, owner: *CContext, id: i32, shutdown: bool) void {
@@ -553,6 +583,14 @@ fn fromC(context: *CContext) *Server.Context {
 
 pub fn socketService(context: *CContext) *Server {
     return fromC(context).server;
+}
+
+export fn skynet_socket_info() ?*@import("socket_info.zig").Info {
+    const server = active_server orelse return null;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    const sockets = if (server.sockets) |*value| value else return null;
+    return sockets.snapshot() catch null;
 }
 
 pub fn contextHandle(context: *CContext) u32 {

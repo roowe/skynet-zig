@@ -35,7 +35,7 @@ C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保
 | [service-src/service_gate.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_gate.c) | `service-src/service_gate.zig` | 7 | 网关；原版模块保留作兼容对照 | 未开始 |
 | [service-src/service_harbor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_harbor.c) | `service-src/service_harbor.zig` | 7 | 跨节点转发系统模块 | 未开始 |
 | [service-src/service_logger.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_logger.c) | `service-src/service_logger.zig` | 6 | 系统 logger | 未开始 |
-| [service-src/service_snlua.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_snlua.c) | [`service-src/service_snlua.zig`](../service-src/service_snlua.zig) | 6 | 内置 Lua 启动服务。在第一条邮箱消息中执行原版加载器及 preload，接入原版 `skynet.core`、`lpeg` 和 `sproto.core`。验证消息、定时响应、跨 VM 读取示例协议和 VM 释放。支持运行时派生服务，加载失败会通知本地 launcher。profile、信号和内存统计待接入。 | 部分 |
+| [service-src/service_snlua.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_snlua.c) | [`service-src/service_snlua.zig`](../service-src/service_snlua.zig) | 6 | 内置 Lua 启动服务。在第一条邮箱消息中执行原版加载器及 preload，注册 `skynet.core`、`skynet.socketdriver`、`lpeg` 和 `sproto.core`。验证消息、定时响应、跨 VM 读取示例协议和 VM 释放。支持运行时派生服务，加载失败会通知本地 launcher。profile、信号和内存统计待接入。 | 部分 |
 | [skynet-src/malloc_hook.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/malloc_hook.c) | `skynet-src/malloc_hook.zig` | 6 | 保留 C 插件依赖的分配与释放约定；内部实现方式待定 | 未开始 |
 | [skynet-src/mem_info.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/mem_info.c) | `skynet-src/mem_info.zig` | 6 | 按服务统计内存 | 未开始 |
 | [skynet-src/skynet_daemon.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_daemon.c) | `skynet-src/skynet_daemon.zig` | 6 | 守护进程与 PID 文件 | 未开始 |
@@ -49,10 +49,10 @@ C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保
 | [skynet-src/skynet_monitor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_monitor.c) | `skynet-src/skynet_monitor.zig` | 6 | 观察 worker 进展 | 未开始 |
 | [skynet-src/skynet_mq.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_mq.c) | [`skynet-src/skynet_mq.zig`](../skynet-src/skynet_mq.zig) | 1 / 3 | FIFO、回绕扩容和多 worker 邮箱交接已通过。Server 的调度锁保护就绪队列与邮箱状态。待接过载报告。 | 部分 |
 | [skynet-src/skynet_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_server.c) | [`skynet-src/skynet_server.zig`](../skynet-src/skynet_server.zig) | 1–7 | 多 worker、在途上下文、定时器、本地 TCP 事件投递及 `GETENV`、`SETENV` 已通过。`LAUNCH` 可派生 C 和 Lua 服务。支持本地名称注册、查询和投递。注销会清除名称、取消定时器并关闭 socket。退出错误回包和跨节点路由待接入。 | 部分 |
-| [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | [`skynet-src/skynet_socket.zig`](../skynet-src/skynet_socket.zig) | 5 | TCP 事件转换为上游布局的 `PTYPE_SOCKET`。C 已接入 listen、connect、start、sendbuffer、close、shutdown。其余控制、UDP、统计和 Lua 对接待迁移。 | 部分 |
+| [skynet-src/skynet_socket.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_socket.c) | [`skynet-src/skynet_socket.zig`](../skynet-src/skynet_socket.zig) | 5 / 6 | C 与原版 Lua socket 库共用 `PTYPE_SOCKET`。listen 先报告绑定地址及实际端口，start 单独确认开始接收。已接入 TCP 控制、双优先级发送、描述符绑定与 netstat。UDP 和积压告警待迁移。 | 部分 |
 | [skynet-src/skynet_start.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_start.c) | [`skynet-src/skynet_start.zig`](../skynet-src/skynet_start.zig) | 2–5 / 6 | 单节点可启动 C 或内置 Lua 服务、指定数量的 worker 和一个 socket 线程，由启动线程驱动单调时钟。Lua 加载失败会注销该服务。启动服务加载失败会返回节点启动错误，子服务加载失败由 launcher 告知请求方。关闭时通过管道唤醒 socket 线程并等待全部线程退出。日志服务和守护进程待接入。 | 部分 |
 | [skynet-src/skynet_timer.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.c) | [`skynet-src/skynet_timer.zig`](../skynet-src/skynet_timer.zig) | 4 / 6 | 单调时钟、10 毫秒 tick、近轮加四层和 32 位轮索引回绕已通过。正延迟按完整请求时长向上对齐，注销时取消待处理事件。启动时间与线程 CPU 计时留待日志、监控接入。 | 部分 |
-| [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | [`skynet-src/socket_server.zig`](../skynet-src/socket_server.zig) | 5 | TCP 数字地址监听与连接、非阻塞接收、FIFO 续写、排空关闭及 fd 回收已通过。当前收到 EOF 时关闭连接。DNS、UDP、半关闭和写优先级待接入。 | 部分 |
+| [skynet-src/socket_server.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.c) | [`skynet-src/socket_server.zig`](../skynet-src/socket_server.zig) | 5 / 6 | TCP 数字地址监听与连接、分级续写、读暂停与恢复、跨服务接管、排空关闭及 fd 回收已通过。当前收到 EOF 时关闭连接。直接按域名连接、UDP、半关闭和积压告警待接入。 | 部分 |
 
 Handle 验收在 macOS arm64、Zig 0.17.1 上运行 `ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global" zig build test --summary all`，以及加上 `-Doptimize=ReleaseSafe` 的同一命令。两种模式各通过 7 项测试。Handle 的 4 项覆盖注册与查询、注销后失效、扩容、编号回绕和分配失败后的重试。
 
@@ -94,6 +94,12 @@ Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cp
 
 阶段 6 的 [sproto 用例](../tests/lua/protocols.lua)通过 launcher 启动原版 `examples/protoloader.lua`，再从另一个 VM 读取两个协议槽位。用例检查未初始化槽位的错误，验证 `get` 请求、带 session 的回复和 `heartbeat` 单向消息，三种报文均与固定基线的独立 Lua 解释器及动态模块逐字节一致。macOS arm64 和 Ubuntu 22.04 arm64 的 Debug、ReleaseSafe 均通过 28 项 Zig 测试和 18 个宿主场景。Linux 每种模式重复运行协议场景 30 次通过。
 
+阶段 6 的 [Lua TCP 用例](../tests/lua/tcp.lua)用原版 `skynet.socket` 监听临时端口。另一个服务接管连接，暂停并恢复读取，校验 256 KiB 二进制数据、低优先级回复、netstat 计数与关闭后的资源回收。C 探针同时检查监听地址、端口与随后独立的 `start` 事件。macOS arm64 和 Ubuntu 22.04 arm64 在 Debug、ReleaseSafe 下各通过 29 项 Zig 测试和 19 个宿主场景，Linux 每种模式重复运行 Lua TCP 场景 30 次。固定基线的 `test/testsocket.lua` 在 macOS 的原版 C 宿主和 Zig 宿主上均返回相同问候语，并逐字节回显 20,000 字节。
+
+[Lua socket 绑定](../compat/lua_socketdriver.c)复用基线 `lua-socket.c` 的缓冲和解包函数。TCP 地址入口校验完整地址和端口，解包前检查参数类型和消息长度。服务可用 `socket.resolve` 单独解析主机名，`open` 和 `listen` 接受数字地址。连接完成时如果无法获取对端地址，向所属服务投递该 socket 的错误事件。`netstat` 的读写时间与 `skynet.now()` 同源。绑定已有流式 socket 支持读写，绑定管道供 `socket.stdin` 等输入场景读取，关闭时保留调用方的原描述符。UDP 操作返回 Lua 错误。
+
+Lua TCP 审查补充了地址和解包参数校验、连接错误投递及 `netstat` 时间的回归。macOS arm64 和 Ubuntu 22.04 arm64 容器均原生构建并运行完整套件，Debug 和 ReleaseSafe 均通过。macOS 的 Zig 套件也通过 ThreadSanitizer 检查。
+
 ## 头文件去向
 
 下表记录当前实现和后续映射。只含声明的头文件按职责归入 Zig 模块，含独立逻辑的头文件保留映射或注明替代。
@@ -122,7 +128,7 @@ Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cp
 | [skynet-src/skynet_timer.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_timer.h) | 归入 `skynet-src/skynet_timer.zig` |
 | [skynet-src/socket_buffer.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_buffer.h) | C 布局归入 [`skynet-src/skynet_socket.zig`](../skynet-src/skynet_socket.zig)，内部写缓冲由 `socket_server.zig` 持有 |
 | [skynet-src/socket_epoll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_epoll.h) | [`skynet-src/socket_epoll.zig`](../skynet-src/socket_epoll.zig) 提供 Linux 电平触发事件 |
-| [skynet-src/socket_info.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_info.h) | 保留独立边界时对应 `skynet-src/socket_info.zig` |
+| [skynet-src/socket_info.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_info.h) | [`skynet-src/socket_info.zig`](../skynet-src/socket_info.zig) 定义快照布局和释放入口 |
 | [skynet-src/socket_kqueue.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_kqueue.h) | [`skynet-src/socket_kqueue.zig`](../skynet-src/socket_kqueue.zig) 提供 macOS 电平触发事件 |
 | [skynet-src/socket_poll.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_poll.h) | [`skynet-src/socket_poll.zig`](../skynet-src/socket_poll.zig) 统一就绪事件与后端选择 |
 | [skynet-src/socket_server.h](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/socket_server.h) | 归入 `skynet-src/socket_server.zig` |
