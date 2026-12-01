@@ -76,6 +76,8 @@ macOS 的 ThreadSanitizer 在全部 24 项 Zig 测试与另行编译的宿主 so
 
 阶段 6 的启动配置在 macOS arm64 上用 Debug、ReleaseSafe 两种模式运行 `zig build test --summary all`，各通过 26 项 Zig 测试和 12 个宿主场景。Ubuntu 22.04 arm64 容器实际运行 `aarch64-linux-gnu.2.35` 的两种交叉构建产物，各通过同样的测试。配置场景验证嵌套 `include`、环境变量展开、`cpath` 回退、C 服务启动和回调、原样 `examples/config` 进入 `snlua` 查找，以及非法语法、类型和 worker 数量的报错。Zig 测试验证环境字符串在映射扩容后保持有效，macOS ThreadSanitizer 下 26 项通过。
 
+审查补充的配置回归使用 Lua 除法生成 `2.0` 和 `7.0`。启动按上游的十进制前缀规则读取 worker 数量和 harbor ID，C 服务的 `GETENV` 仍可读取原始字符串。
+
 ## 头文件去向
 
 下表记录当前实现和后续映射。只含声明的头文件按职责归入 Zig 模块，含独立逻辑的头文件保留映射或注明替代。

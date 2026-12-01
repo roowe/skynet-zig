@@ -60,9 +60,10 @@ fn runConfig(init: std.process.Init, path: []const u8) !void {
         .{ "profile", "true" },
     }) |entry| _ = try env.set(allocator, entry[0], entry[1]);
 
-    const threads = std.fmt.parseInt(u16, env.get("thread").?, 10) catch return error.InvalidThreadCount;
+    const threads = configInteger(env.get("thread").?) orelse return error.InvalidThreadCount;
     if (threads < 1 or threads > 1024) return error.InvalidThreadCount;
-    const harbor = std.fmt.parseInt(u8, env.get("harbor").?, 10) catch return error.InvalidHarbor;
+    const harbor = std.math.cast(u8, configInteger(env.get("harbor").?) orelse return error.InvalidHarbor) orelse
+        return error.InvalidHarbor;
 
     const bootstrap = std.mem.trimStart(u8, env.get("bootstrap").?, &std.ascii.whitespace);
     if (bootstrap.len == 0) return error.InvalidBootstrap;
@@ -71,10 +72,18 @@ fn runConfig(init: std.process.Init, path: []const u8) !void {
     defer allocator.free(parameter);
 
     try start.runConfigured(allocator, init.io, bootstrap[0..name_end], env.get("cpath").?, parameter, .{
-        .thread = threads,
+        .thread = @intCast(threads),
         .harbor = harbor,
         .environment = &env,
     });
+}
+
+// Match Skynet's decimal prefix conversion, including Lua values such as "2.0".
+fn configInteger(value: [:0]const u8) ?c_long {
+    const start_ptr: [*:0]const c_char = @ptrCast(value.ptr);
+    var end: [*:0]c_char = undefined;
+    const number = std.c.strtol(start_ptr, &end, 10);
+    return if (end == start_ptr) null else number;
 }
 
 fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Environment {

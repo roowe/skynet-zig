@@ -322,8 +322,8 @@ config_probe_init(void *instance, struct skynet_context *context, const char *pa
     check(parameter != NULL && strcmp(parameter, "word two") == 0);
     expect_setting(context, "launch_argument", "word two");
     expect_setting(context, "config_flag", "false");
-    expect_setting(context, "thread", "2");
-    expect_setting(context, "harbor", "7");
+    expect_setting(context, "thread", "2.0");
+    expect_setting(context, "harbor", "7.0");
     expect_setting(context, "logservice", "logger");
     expect_setting(context, "check_path", "./lualib/?.lua;./lualib/?/init.lua");
     const char *handle = skynet_command(context, "REG", NULL);
