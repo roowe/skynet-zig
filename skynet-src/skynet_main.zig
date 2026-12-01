@@ -4,6 +4,10 @@ const lua = @import("lua");
 const Environment = @import("skynet_env.zig").Environment;
 const start = @import("skynet_start.zig");
 
+comptime {
+    _ = @import("skynet_error.zig");
+}
+
 const config_loader =
     \\local values = {}
     \\local directory = "./"

@@ -5,7 +5,7 @@ const Allocator = std.mem.Allocator;
 const Create = *const fn () callconv(.c) ?*anyopaque;
 
 pub const Module = struct {
-    library: *anyopaque,
+    library: ?*anyopaque = null,
     create: ?Create,
     initialize: server.CInit,
     release: ?server.CRelease,
@@ -58,7 +58,7 @@ pub const Module = struct {
     }
 
     pub fn close(self: Module) void {
-        _ = std.c.dlclose(self.library);
+        if (self.library) |library| _ = std.c.dlclose(library);
     }
 
     fn lookup(
