@@ -80,6 +80,8 @@ macOS 的 ThreadSanitizer 在全部 24 项 Zig 测试与另行编译的宿主 so
 
 阶段 6 的 Lua 启动服务在 macOS arm64 上用 Debug、ReleaseSafe 两种模式运行 `zig build test --summary all`，各通过 26 项 Zig 测试和 15 个宿主场景。Ubuntu 22.04 arm64 容器各运行同样的 `aarch64-linux-gnu.2.35` 测试。Lua 用例通过原版加载器和 `skynet` 库验证参数、preload、请求与回复、定时响应、退出，以及缺失 loader、服务脚本、依赖时的诊断和 VM 释放。macOS ThreadSanitizer 下的 26 项 Zig 运行时测试也通过。`leaks --noContent --atExit` 在正常退出和加载依赖失败的宿主上均报告 0 个泄漏。
 
+Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cpath` 加载并调用宿主的 `luaL_checknumber`。macOS 宿主保留供动态模块解析的 Lua 和 Skynet API。
+
 审查补充的配置回归使用 Lua 除法生成 `2.0` 和 `7.0`。启动按上游的十进制前缀规则读取 worker 数量和 harbor ID，C 服务的 `GETENV` 仍可读取原始字符串。
 
 ## 头文件去向

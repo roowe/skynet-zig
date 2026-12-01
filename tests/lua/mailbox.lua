@@ -4,6 +4,8 @@ assert(preloaded_args == "mailbox:alpha:beta")
 assert(first == "alpha" and second == "beta")
 
 local skynet = require "skynet"
+local increment = require "lua_probe"
+assert(increment(41.5) == 42.5)
 service_lifetime = setmetatable({}, { __gc = function()
 	print("lua state closed")
 end })

@@ -47,14 +47,8 @@ pub fn build(b: *std.Build) void {
         host.root_module.linkSystemLibrary("m", .{});
     }
     if (target.result.os.tag == .macos) {
-        // Mach-O dead stripping cannot see references from a future dlopen.
-        for ([_][]const u8{
-            "_skynet_callback",        "_skynet_command",      "_skynet_current_handle",    "_skynet_now",
-            "_skynet_send",            "_skynet_socket_close", "_skynet_socket_connect",    "_skynet_socket_listen",
-            "_skynet_socket_shutdown", "_skynet_socket_start", "_skynet_socket_sendbuffer",
-        }) |symbol| {
-            host.forceUndefinedSymbol(symbol);
-        }
+        // Keep public Lua and Skynet APIs for modules resolved by dlopen.
+        host.link_gc_sections = false;
     }
     b.installArtifact(host);
     b.installFile("LICENSE.upstream-lua", "share/licenses/skynet-zig/LICENSE.upstream-lua");
@@ -132,6 +126,16 @@ pub fn build(b: *std.Build) void {
 
     _ = configs.addCopyDirectory(b.path("lualib"), "lualib", .{});
     _ = configs.addCopyDirectory(b.path("tests/lua"), "lua", .{});
+    const lua_probe = b.addLibrary(.{
+        .name = "lua_probe",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    lua_probe.root_module.addIncludePath(lua_source);
+    lua_probe.root_module.addCSourceFile(.{ .file = b.path("tests/lua_probe.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    lua_probe.linker_allow_shlib_undefined = true;
+    _ = configs.addCopyFile(lua_probe.getEmittedBin(), "luaclib/lua_probe.so");
+
     const lua_config = configs.addCopyFile(b.path("tests/config/lua_service.lua"), "conf/lua_service.lua");
     const lua_service = b.addRunArtifact(host);
     lua_service.setName("dispatch Lua calls and timeouts through the original Skynet libraries");
