@@ -73,6 +73,7 @@ pub const Server = struct {
     ready: mq.ReadyQueue = .{},
     in_flight: usize = 0,
     stopping: bool = false,
+    bootstrap_failed: bool = false,
     wait_probe: WaitProbe = if (builtin.is_test) .{} else {},
 
     pub fn init(allocator: Allocator, io: Io, harbor: u8) Server {
@@ -387,7 +388,7 @@ pub const Server = struct {
 
     /// Drive the clock until timers, sockets, and scheduler work have drained.
     /// Call from outside this server's service entry points.
-    pub fn stopWhenIdle(self: *Server) (net.Error || Io.Cancelable)!void {
+    pub fn stopWhenIdle(self: *Server) (net.Error || Io.Cancelable || error{ModuleInitFailed})!void {
         assert(active_server != self);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -409,6 +410,7 @@ pub const Server = struct {
         }
         self.stopLocked();
         if (self.socket_failure) |failure| return failure;
+        if (self.bootstrap_failed) return error.ModuleInitFailed;
     }
 
     fn stopLocked(self: *Server) void {
@@ -543,7 +545,20 @@ pub fn socketService(context: *CContext) *Server {
     return fromC(context).server;
 }
 
-export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {
+pub fn contextHandle(context: *CContext) u32 {
+    return fromC(context).mailbox.handle;
+}
+
+pub fn failBootstrap(context: *CContext) void {
+    const service = fromC(context);
+    const server = service.server;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    server.bootstrap_failed = true;
+    _ = server.retireLocked(service.mailbox.handle);
+}
+
+pub export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {
     const service = fromC(context);
     const server = service.server;
     server.mutex.lockUncancelable(server.io);
@@ -562,7 +577,7 @@ export fn skynet_now() u64 {
     return server.clock.now(server.io);
 }
 
-export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: ?[*:0]const u8) ?[*:0]const u8 {
+pub export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: ?[*:0]const u8) ?[*:0]const u8 {
     const service = fromC(context);
     const name = std.mem.span(command);
     if (std.mem.eql(u8, name, "REG")) {
@@ -608,7 +623,7 @@ fn nextSessionLocked(context: *Server.Context) c_int {
     return handler.session;
 }
 
-export fn skynet_send(
+pub export fn skynet_send(
     context: ?*CContext,
     source: u32,
     destination: u32,
@@ -655,6 +670,32 @@ export fn skynet_send(
     server.enqueueLocked(target, queued) catch return -1;
     owned = null;
     return session;
+}
+
+export fn skynet_sendname(
+    context: *CContext,
+    source: u32,
+    address: [*:0]const u8,
+    message_type: c_int,
+    session: c_int,
+    data: ?*anyopaque,
+    size: usize,
+) c_int {
+    const destination = if (address[0] == ':')
+        std.fmt.parseUnsigned(u32, std.mem.span(address)[1..], 16) catch 0
+    else
+        0;
+    if (destination == 0) {
+        if (message_type & tag_dontcopy != 0) std.c.free(data);
+        return -1;
+    }
+    return skynet_send(context, source, destination, message_type, session, data, size);
+}
+
+export fn skynet_isremote(context: *CContext, handle_id: u32, harbor: ?*c_int) c_int {
+    const node = handle_id >> 24;
+    if (harbor) |out| out.* = @intCast(node);
+    return @intFromBool(node != 0 and node != contextHandle(context) >> 24);
 }
 
 const ManualClock = struct {

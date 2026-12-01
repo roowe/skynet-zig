@@ -19,7 +19,11 @@ pub const Options = struct {
 };
 
 pub fn runConfigured(allocator: Allocator, io: Io, name: []const u8, cpath: []const u8, args: [*:0]const u8, options: Options) !void {
-    const module = try Module.search(allocator, name, cpath);
+    const Snlua = @import("snlua").Service(runtime);
+    const module = if (std.mem.eql(u8, name, "snlua"))
+        Module{ .create = Snlua.create, .initialize = Snlua.initialize, .release = Snlua.release }
+    else
+        try Module.search(allocator, name, cpath);
     return runModule(allocator, io, module, args, options);
 }
 

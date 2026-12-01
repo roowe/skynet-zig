@@ -13,7 +13,11 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "compat",
         "examples",
+        "lualib",
+        "lualib-src",
+        "service-src",
         "skynet-src",
         "tests",
         "LICENSE.upstream-lua",
