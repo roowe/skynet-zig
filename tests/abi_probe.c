@@ -6,6 +6,19 @@
 #include <string.h>
 
 int
+idle_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
+    (void)instance;
+    (void)parameter;
+    return skynet_socket_listen(context, "127.0.0.1", 0, 1) < 0;
+}
+
+void
+idle_probe_release(void *instance) {
+    (void)instance;
+    puts("idle child released");
+}
+
+int
 named_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
     (void)instance;
     uint32_t parent = skynet_queryname(context, ".parent");

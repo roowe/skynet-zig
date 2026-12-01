@@ -84,6 +84,8 @@ Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cp
 
 阶段 6 的本地服务创建与命名在 macOS arm64 的 Debug、ReleaseSafe 下运行 `zig build test --summary all`，各通过 27 项 Zig 测试和 16 个宿主场景。Ubuntu 22.04 arm64 容器运行两种模式的 `aarch64-linux-gnu.2.35` 产物，结果相同。四个 worker 通过原版 launcher 创建 Lua 子服务，验证跨 VM 请求和回复、别名随服务注销、同名复用、子服务加载失败回报，以及 C 服务初始化失败后的重试。Linux 新场景每种模式各重复 30 次通过。macOS ThreadSanitizer 下 27 项 Zig 测试通过，`leaks --noContent --atExit` 在多服务场景报告 0 个泄漏。
 
+本地服务审查新增两个回归。启动 Lua 脚本派生监听服务后报错时，节点停止并释放子服务。另一次 `REG` 或 `NAME` 不会释放仍在注册的旧名称字符串，请求方最近一次命名结果在目标注销后仍可读取。
+
 审查补充的配置回归使用 Lua 除法生成 `2.0` 和 `7.0`。启动按上游的十进制前缀规则读取 worker 数量和 harbor ID，C 服务的 `GETENV` 仍可读取原始字符串。
 
 ## 头文件去向

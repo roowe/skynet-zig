@@ -51,7 +51,7 @@ pub const Server = struct {
             userdata: ?*anyopaque = null,
             session: c_int = 0,
             result: [10]u8 = undefined,
-            name_result: ?[:0]u8 = null,
+            name_result: ?*handle.NameBinding = null,
             timeout_result: [11]u8 = undefined,
         },
     };
@@ -523,7 +523,7 @@ pub const Server = struct {
                 release(handler.instance);
                 self.mutex.lockUncancelable(self.io);
             }
-            if (context.handler.c.name_result) |result| self.allocator.free(result);
+            if (context.handler.c.name_result) |result| self.handles.releaseName(result);
         }
         self.allocator.destroy(context);
     }
@@ -562,10 +562,16 @@ pub fn contextHandle(context: *CContext) u32 {
 pub fn failLaunch(context: *CContext) void {
     const service = fromC(context);
     const server = service.server;
-    server.mutex.lockUncancelable(server.io);
-    if (service.bootstrap) server.bootstrap_failed = true;
-    if (!service.retired) _ = server.retireLocked(service.mailbox.handle);
-    server.mutex.unlock(server.io);
+    {
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        if (!service.retired) _ = server.retireLocked(service.mailbox.handle);
+        if (service.bootstrap) {
+            server.bootstrap_failed = true;
+            server.stopLocked();
+            return;
+        }
+    }
     _ = skynet_sendname(context, 0, ".launcher", 0, 0, @constCast("ERROR".ptr), 5);
 }
 
@@ -673,14 +679,10 @@ fn bindName(service: *Server.Context, name: []const u8, id: u32) ?[*:0]const u8 
     defer server.mutex.unlock(server.io);
     // NAME may bind another service, which can retire before the caller reads the result.
     if (service.retired) return null;
-    const result = server.allocator.dupeSentinel(u8, name[1..], 0) catch return null;
-    if (!(server.handles.bind(result, id) catch false)) {
-        server.allocator.free(result);
-        return null;
-    }
-    if (service.handler.c.name_result) |previous| server.allocator.free(previous);
+    const result = (server.handles.bind(name[1..], id) catch return null) orelse return null;
+    if (service.handler.c.name_result) |previous| server.handles.releaseName(previous);
     service.handler.c.name_result = result;
-    return result.ptr;
+    return result.text.ptr;
 }
 
 export fn skynet_queryname(context: ?*CContext, address: [*:0]const u8) u32 {
@@ -773,6 +775,35 @@ export fn skynet_isremote(context: *CContext, handle_id: u32, harbor: ?*c_int) c
     const node = handle_id >> 24;
     if (harbor) |out| out.* = @intCast(node);
     return @intFromBool(node != 0 and node != contextHandle(context) >> 24);
+}
+
+test "local name command results outlive later bindings while their target is registered" {
+    const Probe = struct {
+        fn initialize(_: *anyopaque, _: *CContext, _: ?[*:0]const u8) callconv(.c) c_int {
+            return 0;
+        }
+    };
+    var tracker = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const allocator = tracker.allocator();
+    var server = Server.init(allocator, std.testing.io, 0);
+    defer server.deinit();
+    var instance: u8 = 0;
+    const caller = try server.spawnC(&instance, Probe.initialize, null, null);
+    const target = try server.spawnC(&instance, Probe.initialize, null, null);
+    const context: *CContext = @ptrCast(server.handles.lookup(caller).?);
+    try server.handles.names.ensureTotalCapacity(allocator, 2);
+
+    const first = skynet_command(context, "REG", ".caller") orelse return error.RegistrationFailed;
+    const before = tracker.deallocations;
+    var buffer: [32]u8 = undefined;
+    const parameter = try std.fmt.bufPrintSentinel(&buffer, ".child :{x}", .{target}, 0);
+    const latest = skynet_command(context, "NAME", parameter.ptr) orelse return error.RegistrationFailed;
+    try std.testing.expectEqual(before, tracker.deallocations);
+    try std.testing.expectEqualStrings("caller", std.mem.span(first));
+
+    try std.testing.expect(server.retire(target));
+    try std.testing.expectEqual(0, skynet_queryname(context, ".child"));
+    try std.testing.expectEqualStrings("child", std.mem.span(latest));
 }
 
 const ManualClock = struct {

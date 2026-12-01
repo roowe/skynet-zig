@@ -3,6 +3,13 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const max_local_id = std.math.maxInt(u24);
 
+pub const NameBinding = struct {
+    id: u32,
+    text: [:0]const u8,
+    // The name table and the caller's last command result each own a reference.
+    references: u2 = 2,
+};
+
 /// Stores borrowed service pointers. The caller keeps them alive while
 /// registered and controls cleanup after retirement or table teardown.
 pub fn Table(comptime Service: type) type {
@@ -14,7 +21,7 @@ pub fn Table(comptime Service: type) type {
         harbor_prefix: u32,
         next_local_id: u24 = 1,
         services: Services = .empty,
-        names: std.array_hash_map.String(u32) = .empty,
+        names: std.array_hash_map.String(*NameBinding) = .empty,
 
         pub fn init(allocator: Allocator, harbor: u8) Self {
             return .{
@@ -29,16 +36,29 @@ pub fn Table(comptime Service: type) type {
             self.services.deinit(self.allocator);
         }
 
-        pub fn bind(self: *Self, name: []const u8, id: u32) Allocator.Error!bool {
-            if (name.len == 0 or !self.services.contains(id) or self.names.contains(name)) return false;
-            const key = try self.allocator.dupe(u8, name);
-            errdefer self.allocator.free(key);
-            try self.names.putNoClobber(self.allocator, key, id);
-            return true;
+        /// The caller releases its result reference when the command result is replaced.
+        pub fn bind(self: *Self, name: []const u8, id: u32) Allocator.Error!?*NameBinding {
+            if (name.len == 0 or !self.services.contains(id) or self.names.contains(name)) return null;
+            const text = try self.allocator.dupeSentinel(u8, name, 0);
+            errdefer self.allocator.free(text);
+            const binding = try self.allocator.create(NameBinding);
+            errdefer self.allocator.destroy(binding);
+            binding.* = .{ .id = id, .text = text };
+            try self.names.putNoClobber(self.allocator, text, binding);
+            return binding;
+        }
+
+        pub fn releaseName(self: *Self, binding: *NameBinding) void {
+            binding.references -= 1;
+            if (binding.references == 0) {
+                self.allocator.free(binding.text);
+                self.allocator.destroy(binding);
+            }
         }
 
         pub fn findName(self: *const Self, name: []const u8) ?u32 {
-            return self.names.get(name);
+            const binding = self.names.get(name) orelse return null;
+            return binding.id;
         }
 
         /// Retired IDs can be reused when the local ID sequence wraps.
@@ -66,10 +86,10 @@ pub fn Table(comptime Service: type) type {
             var i = self.names.count();
             while (i > 0) {
                 i -= 1;
-                if (self.names.values()[i] == handle) {
-                    const key = self.names.keys()[i];
+                const binding = self.names.values()[i];
+                if (binding.id == handle) {
                     self.names.swapRemoveAt(i);
-                    self.allocator.free(key);
+                    self.releaseName(binding);
                 }
             }
             return entry.value;
@@ -81,7 +101,7 @@ pub fn Table(comptime Service: type) type {
         }
 
         pub fn clearRetainingCapacity(self: *Self) void {
-            for (self.names.keys()) |key| self.allocator.free(key);
+            for (self.names.values()) |binding| self.releaseName(binding);
             self.names.clearRetainingCapacity();
             self.services.clearRetainingCapacity();
         }
@@ -98,18 +118,22 @@ test "failed binding and handle reuse leave no stale local names" {
     defer table.deinit();
     var service: u32 = 0;
     const id = try table.register(&service);
-    failing.fail_index = failing.alloc_index + 1;
+    failing.fail_index = failing.alloc_index + 2;
     try std.testing.expectError(error.OutOfMemory, table.bind("worker", id));
     try std.testing.expectEqual(null, table.findName("worker"));
     failing.fail_index = std.math.maxInt(usize);
-    try std.testing.expect(try table.bind("worker", id));
-    try std.testing.expect(try table.bind("alias", id));
+    const worker = (try table.bind("worker", id)).?;
+    defer table.releaseName(worker);
+    const alias = (try table.bind("alias", id)).?;
+    defer table.releaseName(alias);
     try std.testing.expectEqual(&service, table.retire(id).?);
     table.next_local_id = @truncate(id);
     try std.testing.expectEqual(id, try table.register(&service));
     try std.testing.expectEqual(null, table.findName("worker"));
     try std.testing.expectEqual(null, table.findName("alias"));
-    try std.testing.expect(try table.bind("worker", id));
+    const replacement = (try table.bind("worker", id)).?;
+    defer table.releaseName(replacement);
+    try std.testing.expectEqualStrings("worker", worker.text);
 }
 
 test "registration and retirement use the full numeric handle" {

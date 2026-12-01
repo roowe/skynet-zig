@@ -128,6 +128,7 @@ pub fn build(b: *std.Build) void {
     _ = configs.addCopyDirectory(b.path("tests/lua"), "lua", .{});
     _ = configs.addCopyFile(b.path("service/launcher.lua"), "service/launcher.lua");
     _ = configs.addCopyFile(plugin.getEmittedBin(), "cservice/named_probe.so");
+    _ = configs.addCopyFile(plugin.getEmittedBin(), "cservice/idle_probe.so");
     const lua_probe = b.addLibrary(.{
         .name = "lua_probe",
         .linkage = .dynamic,
@@ -164,6 +165,12 @@ pub fn build(b: *std.Build) void {
             .setting = "bootstrap = 'snlua load_failure'",
             .diagnostic = "module 'missing_snlua_extension' not found",
             .output = "failed lua state closed\n",
+        },
+        .{
+            .name = "bootstrap-child-failure",
+            .setting = "bootstrap = 'snlua bootstrap_failure'",
+            .diagnostic = "bootstrap failed after launching a child",
+            .output = "idle child released\n",
         },
     }) |scenario| {
         const failure = b.addRunArtifact(host);
