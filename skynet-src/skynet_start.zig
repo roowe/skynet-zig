@@ -1,15 +1,14 @@
 //! Bootstrap a C service, start workers, then join them at node shutdown.
 const std = @import("std");
 const Environment = @import("skynet_env.zig").Environment;
-const Module = @import("skynet_module.zig").Module;
+const Registry = @import("skynet_module.zig").Registry;
 const runtime = @import("skynet_server.zig");
 const Server = runtime.Server;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 pub fn run(allocator: Allocator, io: Io, name: []const u8, path: [*:0]const u8, args: ?[*:0]const u8) !void {
-    const module = try Module.open(allocator, name, path);
-    return runModule(allocator, io, module, args, .{});
+    return runNode(allocator, io, name, path, "./cservice/?.so", args, .{});
 }
 
 pub const Options = struct {
@@ -19,25 +18,27 @@ pub const Options = struct {
 };
 
 pub fn runConfigured(allocator: Allocator, io: Io, name: []const u8, cpath: []const u8, args: [*:0]const u8, options: Options) !void {
-    const Snlua = @import("snlua").Service(runtime);
-    const module = if (std.mem.eql(u8, name, "snlua"))
-        Module{ .create = Snlua.create, .initialize = Snlua.initialize, .release = Snlua.release }
-    else
-        try Module.search(allocator, name, cpath);
-    return runModule(allocator, io, module, args, options);
+    return runNode(allocator, io, name, null, cpath, args, options);
 }
 
-fn runModule(allocator: Allocator, io: Io, module: Module, args: ?[*:0]const u8, options: Options) !void {
-    defer module.close();
+fn runNode(allocator: Allocator, io: Io, name: []const u8, path: ?[*:0]const u8, cpath: []const u8, args: ?[*:0]const u8, options: Options) !void {
+    const Snlua = @import("snlua").Service(runtime);
+    var modules: Registry = .{
+        .allocator = allocator,
+        .io = io,
+        .cpath = cpath,
+        .snlua = .{ .create = Snlua.create, .initialize = Snlua.initialize, .release = Snlua.release },
+    };
+    defer modules.deinit();
     var server = Server.init(allocator, io, options.harbor);
     defer server.deinit();
+    server.modules = &modules;
     if (options.environment) |initial| {
         std.mem.swap(Environment, initial, &server.environment);
     }
     try server.enableNetwork();
 
-    const instance = try module.createInstance();
-    _ = try server.spawnC(instance, module.initialize, module.release, args);
+    _ = try server.launchModule(try modules.get(name, path), args, true);
     const workers = try Workers.start(allocator, &server, options.thread);
     defer workers.join();
     errdefer server.stop();

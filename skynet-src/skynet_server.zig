@@ -2,6 +2,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const Environment = @import("skynet_env.zig").Environment;
+const modules_api = @import("skynet_module.zig");
 const handle = @import("skynet_handle.zig");
 const mq = @import("skynet_mq.zig");
 const net = @import("socket_server.zig");
@@ -38,6 +39,7 @@ pub const Server = struct {
         mailbox: mq.Mailbox,
         handler: Handler,
         timeouts: timer.Wheel.Target = .{},
+        bootstrap: bool = false,
         retired: bool = false,
     };
     const Handler = union(enum) {
@@ -48,7 +50,8 @@ pub const Server = struct {
             callback: ?CCallback = null,
             userdata: ?*anyopaque = null,
             session: c_int = 0,
-            result: [9:0]u8 = undefined,
+            result: [10]u8 = undefined,
+            name_result: ?*handle.NameBinding = null,
             timeout_result: [11]u8 = undefined,
         },
     };
@@ -61,6 +64,7 @@ pub const Server = struct {
     allocator: Allocator,
     io: Io,
     environment: Environment = .{},
+    modules: ?*modules_api.Registry = null,
     clock: timer.Clock,
     // The scheduler lock covers the timer wheel, handle table, mailboxes and socket state.
     mutex: Io.Mutex = .init,
@@ -130,6 +134,11 @@ pub const Server = struct {
         return context.mailbox.handle;
     }
 
+    pub fn launchModule(self: *Server, module: modules_api.Module, args: ?[*:0]const u8, bootstrap: bool) !u32 {
+        const instance = try module.createInstance();
+        return self.initC(.{ .c = .{ .instance = instance, .release = module.release } }, module.initialize, args, bootstrap);
+    }
+
     /// Takes responsibility for releasing the instance, including on initialization failure.
     /// Keep the module loaded until the runtime has released all of its instances.
     pub fn spawnC(
@@ -139,21 +148,26 @@ pub const Server = struct {
         release: ?CRelease,
         parameter: ?[*:0]const u8,
     ) (SpawnError || error{ModuleInitFailed})!u32 {
+        return self.initC(.{ .c = .{ .instance = instance, .release = release } }, initialize, parameter, false);
+    }
+
+    fn initC(self: *Server, handler: Handler, initialize: CInit, parameter: ?[*:0]const u8, bootstrap: bool) (SpawnError || error{ModuleInitFailed})!u32 {
         const previous = active_server;
         active_server = self;
         defer active_server = previous;
 
         self.mutex.lockUncancelable(self.io);
-        const context = self.createContextLocked(.{ .c = .{ .instance = instance, .release = release } }) catch |err| {
+        const context = self.createContextLocked(handler) catch |err| {
             self.mutex.unlock(self.io);
-            if (release) |release_instance| release_instance(instance);
+            if (handler.c.release) |release_instance| release_instance(handler.c.instance);
             return err;
         };
+        context.bootstrap = bootstrap;
         const service = context.mailbox.handle;
         self.in_flight += 1;
         self.mutex.unlock(self.io);
 
-        const result = initialize(instance, @ptrCast(context), parameter);
+        const result = initialize(handler.c.instance, @ptrCast(context), parameter);
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -176,11 +190,6 @@ pub const Server = struct {
             .mailbox = try mq.Mailbox.init(self.allocator, service),
             .handler = handler,
         };
-        if (context.handler == .c) {
-            const buffer = &context.handler.c.result;
-            const written = std.fmt.bufPrint(buffer, ":{x}", .{service}) catch unreachable;
-            buffer[written.len] = 0;
-        }
         return context;
     }
 
@@ -514,6 +523,7 @@ pub const Server = struct {
                 release(handler.instance);
                 self.mutex.lockUncancelable(self.io);
             }
+            if (context.handler.c.name_result) |result| self.handles.releaseName(result);
         }
         self.allocator.destroy(context);
     }
@@ -549,13 +559,20 @@ pub fn contextHandle(context: *CContext) u32 {
     return fromC(context).mailbox.handle;
 }
 
-pub fn failBootstrap(context: *CContext) void {
+pub fn failLaunch(context: *CContext) void {
     const service = fromC(context);
     const server = service.server;
-    server.mutex.lockUncancelable(server.io);
-    defer server.mutex.unlock(server.io);
-    server.bootstrap_failed = true;
-    _ = server.retireLocked(service.mailbox.handle);
+    {
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        if (!service.retired) _ = server.retireLocked(service.mailbox.handle);
+        if (service.bootstrap) {
+            server.bootstrap_failed = true;
+            server.stopLocked();
+            return;
+        }
+    }
+    _ = skynet_sendname(context, 0, ".launcher", 0, 0, @constCast("ERROR".ptr), 5);
 }
 
 pub export fn skynet_callback(context: *CContext, userdata: ?*anyopaque, callback: ?CCallback) void {
@@ -581,8 +598,35 @@ pub export fn skynet_command(context: *CContext, command: [*:0]const u8, paramet
     const service = fromC(context);
     const name = std.mem.span(command);
     if (std.mem.eql(u8, name, "REG")) {
-        if (parameter) |value| if (value[0] != 0) return null;
-        return &service.handler.c.result;
+        if (parameter) |value| if (value[0] != 0) return bindName(service, std.mem.span(value), service.mailbox.handle);
+        return (std.fmt.bufPrintSentinel(&service.handler.c.result, ":{x}", .{service.mailbox.handle}, 0) catch unreachable).ptr;
+    }
+    if (std.mem.eql(u8, name, "NAME")) {
+        var tokens = std.mem.tokenizeAny(u8, std.mem.span(parameter orelse return null), &std.ascii.whitespace);
+        const local_name = tokens.next() orelse return null;
+        const id = parseAddress(tokens.next() orelse return null) orelse return null;
+        return bindName(service, local_name, id);
+    }
+    if (std.mem.eql(u8, name, "QUERY")) {
+        const local_name = parameter orelse return null;
+        if (local_name[0] != '.') return null;
+        const id = skynet_queryname(context, local_name);
+        if (id == 0) return null;
+        return (std.fmt.bufPrintSentinel(&service.handler.c.result, ":{x}", .{id}, 0) catch unreachable).ptr;
+    }
+    if (std.mem.eql(u8, name, "LAUNCH")) {
+        const registry = service.server.modules orelse return null;
+        const input = std.mem.span(parameter orelse return null);
+        const end = std.mem.indexOfAny(u8, input, " \t\r\n") orelse input.len;
+        if (end == 0) return null;
+        const module = registry.get(input[0..end], null) catch return null;
+        const args = if (end < input.len) blk: {
+            var lines = std.mem.splitAny(u8, input[end + 1 ..], "\r\n");
+            break :blk service.server.allocator.dupeSentinel(u8, lines.first(), 0) catch return null;
+        } else null;
+        defer if (args) |owned| service.server.allocator.free(owned);
+        const id = service.server.launchModule(module, if (args) |a| a.ptr else null, false) catch return null;
+        return (std.fmt.bufPrintSentinel(&service.handler.c.result, ":{X:0>8}", .{id}, 0) catch unreachable).ptr;
     }
     if (std.mem.eql(u8, name, "TIMEOUT")) {
         const value = parameter orelse return null;
@@ -623,6 +667,32 @@ fn nextSessionLocked(context: *Server.Context) c_int {
     return handler.session;
 }
 
+fn parseAddress(address: []const u8) ?u32 {
+    if (address.len < 2 or address[0] != ':') return null;
+    return std.fmt.parseUnsigned(u32, address[1..], 16) catch null;
+}
+
+fn bindName(service: *Server.Context, name: []const u8, id: u32) ?[*:0]const u8 {
+    if (name.len < 2 or name[0] != '.') return null;
+    const server = service.server;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    // NAME may bind another service, which can retire before the caller reads the result.
+    if (service.retired) return null;
+    const result = (server.handles.bind(name[1..], id) catch return null) orelse return null;
+    if (service.handler.c.name_result) |previous| server.handles.releaseName(previous);
+    service.handler.c.name_result = result;
+    return result.text.ptr;
+}
+
+export fn skynet_queryname(context: ?*CContext, address: [*:0]const u8) u32 {
+    if (address[0] != '.') return parseAddress(std.mem.span(address)) orelse 0;
+    const server = if (context) |ctx| fromC(ctx).server else active_server orelse return 0;
+    server.mutex.lockUncancelable(server.io);
+    defer server.mutex.unlock(server.io);
+    return server.handles.findName(std.mem.span(address)[1..]) orelse 0;
+}
+
 pub export fn skynet_send(
     context: ?*CContext,
     source: u32,
@@ -632,6 +702,12 @@ pub export fn skynet_send(
     data: ?*anyopaque,
     size: usize,
 ) c_int {
+    return sendTo(context, source, .{ .id = destination }, message_type, supplied_session, data, size);
+}
+
+const Destination = union(enum) { id: u32, name: []const u8 };
+
+fn sendTo(context: ?*CContext, source: u32, destination: Destination, message_type: c_int, supplied_session: c_int, data: ?*anyopaque, size: usize) c_int {
     const dontcopy = message_type & tag_dontcopy != 0;
     var owned = if (dontcopy) data else null;
     defer if (owned) |allocation| std.c.free(allocation);
@@ -642,20 +718,24 @@ pub export fn skynet_send(
     const sender = if (context) |c_context| fromC(c_context) else null;
     const from = if (source != 0) source else (sender orelse return -1).mailbox.handle;
     const allocsession = message_type & tag_allocsession != 0;
-    if (destination == 0 and !allocsession) return if (data == null) supplied_session else -1;
+    if (destination == .id and destination.id == 0 and !allocsession) return if (data == null) supplied_session else -1;
 
     const server = if (sender) |service| service.server else active_server orelse return -1;
     server.mutex.lockUncancelable(server.io);
     defer server.mutex.unlock(server.io);
     if (server.stopping) return -1;
 
+    const id = switch (destination) {
+        .id => |address| address,
+        .name => |local_name| server.handles.findName(local_name) orelse return -1,
+    };
     var session = supplied_session;
     if (allocsession) {
         if (session != 0) return -1;
         session = nextSessionLocked(sender orelse return -1);
     }
-    if (destination == 0) return if (data == null) session else -1;
-    const target = server.handles.lookup(destination) orelse return -1;
+    if (id == 0) return if (data == null) session else -1;
+    const target = server.handles.lookup(id) orelse return -1;
 
     var queued: mq.Envelope = .{
         .message = .{ .source = from, .session = session, .protocol = @truncate(@as(c_uint, @bitCast(message_type))), .payload = "" },
@@ -673,7 +753,7 @@ pub export fn skynet_send(
 }
 
 export fn skynet_sendname(
-    context: *CContext,
+    context: ?*CContext,
     source: u32,
     address: [*:0]const u8,
     message_type: c_int,
@@ -681,10 +761,9 @@ export fn skynet_sendname(
     data: ?*anyopaque,
     size: usize,
 ) c_int {
-    const destination = if (address[0] == ':')
-        std.fmt.parseUnsigned(u32, std.mem.span(address)[1..], 16) catch 0
-    else
-        0;
+    const text = std.mem.span(address);
+    if (address[0] == '.') return sendTo(context, source, .{ .name = text[1..] }, message_type, session, data, size);
+    const destination = parseAddress(text) orelse 0;
     if (destination == 0) {
         if (message_type & tag_dontcopy != 0) std.c.free(data);
         return -1;
@@ -696,6 +775,35 @@ export fn skynet_isremote(context: *CContext, handle_id: u32, harbor: ?*c_int) c
     const node = handle_id >> 24;
     if (harbor) |out| out.* = @intCast(node);
     return @intFromBool(node != 0 and node != contextHandle(context) >> 24);
+}
+
+test "local name command results outlive later bindings while their target is registered" {
+    const Probe = struct {
+        fn initialize(_: *anyopaque, _: *CContext, _: ?[*:0]const u8) callconv(.c) c_int {
+            return 0;
+        }
+    };
+    var tracker = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const allocator = tracker.allocator();
+    var server = Server.init(allocator, std.testing.io, 0);
+    defer server.deinit();
+    var instance: u8 = 0;
+    const caller = try server.spawnC(&instance, Probe.initialize, null, null);
+    const target = try server.spawnC(&instance, Probe.initialize, null, null);
+    const context: *CContext = @ptrCast(server.handles.lookup(caller).?);
+    try server.handles.names.ensureTotalCapacity(allocator, 2);
+
+    const first = skynet_command(context, "REG", ".caller") orelse return error.RegistrationFailed;
+    const before = tracker.deallocations;
+    var buffer: [32]u8 = undefined;
+    const parameter = try std.fmt.bufPrintSentinel(&buffer, ".child :{x}", .{target}, 0);
+    const latest = skynet_command(context, "NAME", parameter.ptr) orelse return error.RegistrationFailed;
+    try std.testing.expectEqual(before, tracker.deallocations);
+    try std.testing.expectEqualStrings("caller", std.mem.span(first));
+
+    try std.testing.expect(server.retire(target));
+    try std.testing.expectEqual(0, skynet_queryname(context, ".child"));
+    try std.testing.expectEqualStrings("child", std.mem.span(latest));
 }
 
 const ManualClock = struct {

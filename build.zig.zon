@@ -17,6 +17,7 @@
         "examples",
         "lualib",
         "lualib-src",
+        "service",
         "service-src",
         "skynet-src",
         "tests",

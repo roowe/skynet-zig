@@ -31,6 +31,7 @@ const config_loader =
 ;
 
 pub fn main(init: std.process.Init) u8 {
+    @import("snlua").initRuntime();
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch |err| {
         std.debug.print("Could not read command-line arguments ({t})\n", .{err});
         return 1;

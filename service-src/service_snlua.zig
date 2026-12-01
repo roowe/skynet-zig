@@ -3,6 +3,15 @@ const std = @import("std");
 const lua = @import("lua");
 
 extern "c" fn luaopen_skynet_core(state: ?*lua.lua_State) c_int;
+extern "c" fn skynet_lua_newstate(seed: c_uint) ?*lua.lua_State;
+
+var service_seed: c_uint = undefined;
+
+pub fn initRuntime() void {
+    lua.luaL_initcodecache();
+    // Cached Lua prototypes share hashed strings across service VMs.
+    service_seed = lua.luaL_makeseed(null);
+}
 
 pub fn Service(comptime host: type) type {
     return struct {
@@ -12,7 +21,7 @@ pub fn Service(comptime host: type) type {
         };
 
         pub fn create() callconv(.c) ?*anyopaque {
-            return lua.luaL_newstate();
+            return skynet_lua_newstate(service_seed);
         }
 
         pub fn release(instance: *anyopaque) callconv(.c) void {
@@ -44,7 +53,7 @@ pub fn Service(comptime host: type) type {
             if (lua.lua_pcallk(state, 1, 0, 1, 0, null) != lua.LUA_OK) {
                 const message = lua.lua_tolstring(state, -1, null);
                 std.debug.print("snlua loader error: {s}\n", .{std.mem.span(message)});
-                host.failBootstrap(context);
+                host.failLaunch(context);
             }
             lua.lua_settop(state, 0);
             return 0;
