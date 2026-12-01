@@ -309,7 +309,7 @@ pub const Server = struct {
                 self.failSocketsLocked(err);
                 return;
             }).?;
-            self.sockets.?.tick = self.clock.elapsed(self.io) / timer.tick_ns;
+            self.sockets.?.tick = self.clock.now(self.io);
             const event = self.sockets.?.handle(ready) catch |err| {
                 self.failSocketsLocked(err);
                 return;

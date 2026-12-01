@@ -15,17 +15,9 @@ pub const Message = extern struct {
     buffer: ?*anyopaque,
 };
 
-// The original unpacker reads the packed source address after a UDP payload.
-export fn skynet_socket_udp_address(message: *const Message, size: *c_int) ?[*]const u8 {
-    if (message.type != 6 or message.ud < 0) return null;
-    const data: [*]const u8 = @ptrCast(message.buffer orelse return null);
-    const address = data + @as(usize, @intCast(message.ud));
-    size.* = switch (address[0]) {
-        1 => 7,
-        2 => 19,
-        else => return null,
-    };
-    return address;
+// Link the original unpacker while UDP events are unavailable.
+export fn skynet_socket_udp_address(_: *const Message, _: *c_int) ?[*]const u8 {
+    return null;
 }
 
 const SendBuffer = extern struct {

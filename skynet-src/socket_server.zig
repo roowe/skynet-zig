@@ -312,7 +312,7 @@ pub const SocketServer = struct {
                     socket.state = .closing;
                     return self.streamReady(socket, ready);
                 }
-                const peer = try socketAddress(socket.fd, true);
+                const peer = socketAddress(socket.fd, true) catch return self.finish(ready.id, c.errno(-1));
                 try self.poller.set(socket.fd, ready.id, .{ .write = socket.hasWrites() });
                 socket.state = .stream;
                 return .{ .id = ready.id, .owner = socket.owner, .kind = .{ .open = peer } };
@@ -715,6 +715,22 @@ test "a refused nonblocking connect reports failure and releases its descriptor"
     try std.testing.expectEqual(c.E.CONNREFUSED, event.kind.failed);
     try expectClosed(fd);
     try std.testing.expect(server.isEmpty());
+}
+
+test "a connect that loses its peer reports a socket event" {
+    var server = try SocketServer.init(std.testing.allocator);
+    defer server.deinit();
+
+    const fd = try openSocket(c.AF.INET);
+    const id = server.track(.{ .fd = fd, .owner = 20, .state = .connecting }) catch |err| {
+        _ = c.close(fd);
+        return err;
+    };
+    const event = (try server.handle(.{ .id = id, .writable = true })).?;
+    try std.testing.expectEqual(id, event.id);
+    try std.testing.expectEqual(20, event.owner);
+    try std.testing.expectEqual(c.E.NOTCONN, event.kind.failed);
+    try expectClosed(fd);
 }
 
 test "the wake pipe interrupts polling and teardown closes its descriptors and a live listener" {

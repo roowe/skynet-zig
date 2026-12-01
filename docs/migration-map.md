@@ -96,7 +96,9 @@ Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cp
 
 阶段 6 的 [Lua TCP 用例](../tests/lua/tcp.lua)用原版 `skynet.socket` 监听临时端口。另一个服务接管连接，暂停并恢复读取，校验 256 KiB 二进制数据、低优先级回复、netstat 计数与关闭后的资源回收。C 探针同时检查监听地址、端口与随后独立的 `start` 事件。macOS arm64 和 Ubuntu 22.04 arm64 在 Debug、ReleaseSafe 下各通过 29 项 Zig 测试和 19 个宿主场景，Linux 每种模式重复运行 Lua TCP 场景 30 次。固定基线的 `test/testsocket.lua` 在 macOS 的原版 C 宿主和 Zig 宿主上均返回相同问候语，并逐字节回显 20,000 字节。
 
-[Lua socket 绑定](../compat/lua_socketdriver.c)复用基线 `lua-socket.c` 的缓冲和解包函数。TCP 地址入口校验端口并使用 Lua 管理的临时内存。服务可用 `socket.resolve` 单独解析主机名，`open` 和 `listen` 接受数字地址。绑定已有流式 socket 支持读写，绑定管道供 `socket.stdin` 等输入场景读取，关闭时保留调用方的原描述符。UDP 操作返回 Lua 错误。
+[Lua socket 绑定](../compat/lua_socketdriver.c)复用基线 `lua-socket.c` 的缓冲和解包函数。TCP 地址入口校验完整地址和端口，解包前检查参数类型和消息长度。服务可用 `socket.resolve` 单独解析主机名，`open` 和 `listen` 接受数字地址。连接完成时如果无法获取对端地址，向所属服务投递该 socket 的错误事件。`netstat` 的读写时间与 `skynet.now()` 同源。绑定已有流式 socket 支持读写，绑定管道供 `socket.stdin` 等输入场景读取，关闭时保留调用方的原描述符。UDP 操作返回 Lua 错误。
+
+Lua TCP 审查补充了地址和解包参数校验、连接错误投递及 `netstat` 时间的回归。macOS arm64 和 Ubuntu 22.04 arm64 容器均原生构建并运行完整套件，Debug 和 ReleaseSafe 均通过。macOS 的 Zig 套件也通过 ThreadSanitizer 检查。
 
 ## 头文件去向
 
