@@ -22,6 +22,8 @@
 
 宿主也编译固定基线的 [LPeg](https://github.com/cloudwu/skynet/tree/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/3rd/lpeg) 和仓内的 [sproto](../lualib-src/sproto)，在每个服务 VM 的 `package.preload` 注册 `lpeg` 和 `sproto.core`。原版构建把它们安装为动态模块。这里的所有 VM 共用宿主内的一份 sproto 协议槽位，其他动态扩展仍通过 `lua_cpath` 加载。两项许可随宿主安装。[LPeg 许可来源](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/3rd/lpeg/lpeg.html#L1388-L1421) · [sproto 许可来源](https://github.com/cloudwu/sproto/blob/496dda836edcd16a8e0d5e5a8cbbe6a35a0741c8/LICENSE)
 
+槽位读写由调用方协调。示例在协议服务初始化时写入，等初始化完成后再读取。覆盖已写槽位时，上游实现保留旧协议对象。
+
 C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保留基线的 `skynet.h`、`skynet_malloc.h`、`skynet_socket.h`、`socket_buffer.h` 和 `socket_info.h`，适用上游许可。各文件来源见下方头文件表。
 
 状态为 **未开始 / 部分 / 通过 / 暂缓**。只有该行约定范围已经实现且有测试证据才标「通过」。同一文件跨阶段实现时，注明已通过与剩余的行为；暂缓不计入已迁移。
