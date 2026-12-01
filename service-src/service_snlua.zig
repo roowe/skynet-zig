@@ -3,6 +3,8 @@ const std = @import("std");
 const lua = @import("lua");
 
 extern "c" fn luaopen_skynet_core(state: ?*lua.lua_State) c_int;
+extern "c" fn luaopen_lpeg(state: ?*lua.lua_State) c_int;
+extern "c" fn luaopen_sproto_core(state: ?*lua.lua_State) c_int;
 extern "c" fn skynet_lua_newstate(seed: c_uint) ?*lua.lua_State;
 
 var service_seed: c_uint = undefined;
@@ -73,6 +75,10 @@ pub fn Service(comptime host: type) type {
             _ = lua.lua_getfield(state, -1, "preload");
             lua.lua_pushcclosure(state, luaopen_skynet_core, 0);
             lua.lua_setfield(state, -2, "skynet.core");
+            lua.lua_pushcclosure(state, luaopen_lpeg, 0);
+            lua.lua_setfield(state, -2, "lpeg");
+            lua.lua_pushcclosure(state, luaopen_sproto_core, 0);
+            lua.lua_setfield(state, -2, "sproto.core");
             lua.lua_settop(state, 0);
 
             for ([_]struct { env: [*:0]const u8, global: [*:0]const u8, default: ?[*:0]const u8 }{
