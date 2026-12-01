@@ -293,3 +293,43 @@ socket_probe_release(void *instance) {
     skynet_free(probe);
     puts("socket release");
 }
+
+static void
+expect_setting(struct skynet_context *context, const char *key, const char *expected) {
+    const char *value = skynet_command(context, "GETENV", key);
+    check(value != NULL && strcmp(value, expected) == 0);
+}
+
+static int
+receive_config(struct skynet_context *context, void *userdata, int type, int session,
+               uint32_t source, const void *data, size_t size) {
+    (void)userdata;
+    check(type == PTYPE_TEXT && session == 0 && source == UINT32_C(0x07000001));
+    check(data == NULL && size == 0);
+    check(skynet_command(context, "GETENV", "runtime_value") == NULL);
+    skynet_command(context, "SETENV", "runtime_value value with spaces");
+    expect_setting(context, "runtime_value", "value with spaces");
+    skynet_command(context, "SETENV", "runtime_value different");
+    expect_setting(context, "runtime_value", "value with spaces");
+    skynet_command(context, "EXIT", NULL);
+    puts("config dispatched");
+    return 0;
+}
+
+int
+config_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
+    (void)instance;
+    check(parameter != NULL && strcmp(parameter, "word two") == 0);
+    expect_setting(context, "launch_argument", "word two");
+    expect_setting(context, "config_flag", "false");
+    expect_setting(context, "thread", "2");
+    expect_setting(context, "harbor", "7");
+    expect_setting(context, "logservice", "logger");
+    expect_setting(context, "check_path", "./lualib/?.lua;./lualib/?/init.lua");
+    const char *handle = skynet_command(context, "REG", NULL);
+    check(handle != NULL && strcmp(handle, ":7000001") == 0);
+    skynet_callback(context, NULL, receive_config);
+    check(skynet_send(context, 0, UINT32_C(0x07000001), PTYPE_TEXT, 0, NULL, 0) == 0);
+    puts("config launched");
+    return 0;
+}

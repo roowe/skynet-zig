@@ -1,6 +1,7 @@
 //! Service registration, mailbox handoff and retirement for multiple workers.
 const builtin = @import("builtin");
 const std = @import("std");
+const Environment = @import("skynet_env.zig").Environment;
 const handle = @import("skynet_handle.zig");
 const mq = @import("skynet_mq.zig");
 const net = @import("socket_server.zig");
@@ -59,6 +60,7 @@ pub const Server = struct {
 
     allocator: Allocator,
     io: Io,
+    environment: Environment = .{},
     clock: timer.Clock,
     // The scheduler lock covers the timer wheel, handle table, mailboxes and socket state.
     mutex: Io.Mutex = .init,
@@ -104,6 +106,7 @@ pub const Server = struct {
         defer self.mutex.unlock(self.io);
         assert(self.in_flight == 0);
         self.stopLocked();
+        defer self.environment.deinit(self.allocator);
         defer if (self.sockets) |*sockets| sockets.deinit();
 
         var contexts = self.handles.valueIterator();
@@ -577,6 +580,23 @@ export fn skynet_command(context: *CContext, command: [*:0]const u8, parameter: 
         server.timeoutLocked(service, delay, session) catch return null;
         const result = std.fmt.bufPrintSentinel(&service.handler.c.timeout_result, "{d}", .{session}, 0) catch unreachable;
         return result.ptr;
+    }
+    if (std.mem.eql(u8, name, "GETENV")) {
+        const key = std.mem.span(parameter orelse return null);
+        const server = service.server;
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        return if (server.environment.get(key)) |value| value.ptr else null;
+    }
+    if (std.mem.eql(u8, name, "SETENV")) {
+        const pair = std.mem.span(parameter orelse return null);
+        const separator = std.mem.indexOfScalar(u8, pair, ' ') orelse return null;
+        if (separator == 0) return null;
+        const server = service.server;
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        _ = server.environment.set(server.allocator, pair[0..separator], pair[separator + 1 ..]) catch return null;
+        return null;
     }
     if (std.mem.eql(u8, name, "EXIT")) _ = service.server.retire(service.mailbox.handle);
     return null;

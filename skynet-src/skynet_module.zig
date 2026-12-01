@@ -11,16 +11,39 @@ pub const Module = struct {
     release: ?server.CRelease,
 
     pub fn open(allocator: Allocator, name: []const u8, path: [*:0]const u8) !Module {
-        const base = if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| name[dot + 1 ..] else name;
-        if (base.len == 0) return error.InvalidModuleName;
-
+        const base = try symbolBase(name);
         const library = std.c.dlopen(path, .{ .NOW = true, .GLOBAL = true }) orelse {
             const detail = std.c.dlerror().?;
             std.debug.print("Could not load {s} ({s})\n", .{ path, detail });
             return error.LibraryOpenFailed;
         };
-        errdefer _ = std.c.dlclose(library);
+        return fromLibrary(allocator, base, library);
+    }
 
+    pub fn search(allocator: Allocator, name: []const u8, cpath: []const u8) !Module {
+        const base = try symbolBase(name);
+        var templates = std.mem.tokenizeScalar(u8, cpath, ';');
+        while (templates.next()) |template| {
+            const marker = std.mem.indexOfScalar(u8, template, '?') orelse return error.InvalidModulePath;
+            const path = try allocator.printSentinel("{s}{s}{s}", .{ template[0..marker], name, template[marker + 1 ..] }, 0);
+            defer allocator.free(path);
+            const library = std.c.dlopen(path, .{ .NOW = true, .GLOBAL = true }) orelse continue;
+            return fromLibrary(allocator, base, library);
+        }
+        if (std.c.dlerror()) |detail| {
+            std.debug.print("Could not load {s} through cpath ({s})\n", .{ name, detail });
+        }
+        return error.LibraryOpenFailed;
+    }
+
+    fn symbolBase(name: []const u8) error{InvalidModuleName}![]const u8 {
+        const base = if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| name[dot + 1 ..] else name;
+        if (base.len == 0) return error.InvalidModuleName;
+        return base;
+    }
+
+    fn fromLibrary(allocator: Allocator, base: []const u8, library: *anyopaque) !Module {
+        errdefer _ = std.c.dlclose(library);
         return .{
             .library = library,
             .initialize = try lookup(server.CInit, allocator, library, base, "_init") orelse return error.MissingInit,

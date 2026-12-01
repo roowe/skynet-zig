@@ -12,8 +12,27 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    const baseline = b.dependency("skynet_baseline", .{});
+    const lua_source = baseline.path("3rd/lua");
+    const headers = b.addWriteFiles().add("skynet_lua.h", "#include <lauxlib.h>\n#include <lualib.h>\n");
+    const lua = b.addTranslateC(.{
+        .root_source_file = headers,
+        .target = target,
+        .optimize = optimize,
+    });
+    lua.addIncludePath(lua_source);
+    host.root_module.addImport("lua", lua.createModule());
+    // The pinned Lua fork's string table and code cache use these inline headers.
+    host.root_module.addIncludePath(baseline.path("skynet-src"));
+    host.root_module.addCSourceFile(.{
+        .file = baseline.path("3rd/lua/onelua.c"),
+        .flags = &.{ "-DMAKE_LIB", if (target.result.os.tag == .macos) "-DLUA_USE_MACOSX" else "-DLUA_USE_LINUX" },
+    });
     host.rdynamic = true;
-    if (target.result.os.tag == .linux) host.root_module.linkSystemLibrary("dl", .{});
+    if (target.result.os.tag == .linux) {
+        host.root_module.linkSystemLibrary("dl", .{});
+        host.root_module.linkSystemLibrary("m", .{});
+    }
     if (target.result.os.tag == .macos) {
         // Mach-O dead stripping cannot see references from a future dlopen.
         for ([_][]const u8{
@@ -25,6 +44,8 @@ pub fn build(b: *std.Build) void {
         }
     }
     b.installArtifact(host);
+    b.installFile("LICENSE.upstream-lua", "share/licenses/skynet-zig/LICENSE.upstream-lua");
+    b.installFile("LICENSE.upstream-skynet", "share/licenses/skynet-zig/LICENSE.upstream-skynet");
 
     const tests = b.addTest(.{
         .name = "skynet-tests",
@@ -81,6 +102,42 @@ pub fn build(b: *std.Build) void {
     const sockets = runPlugin(b, host, plugin, "socket_probe");
     sockets.expectStdOutEqual("socket events delivered\nsocket release\n");
     test_step.dependOn(&sockets.step);
+
+    const configs = b.addWriteFiles();
+    _ = configs.addCopyFile(plugin.getEmittedBin(), "cservice/config_probe.so");
+    _ = configs.addCopyFile(b.path("examples/config.path"), "conf/config.path");
+    _ = configs.addCopyFile(b.path("tests/config/nested/service.lua"), "conf/nested/service.lua");
+    _ = configs.addCopyFile(b.path("tests/config/nested/values.lua"), "conf/nested/values.lua");
+    const config = configs.addCopyFile(b.path("tests/config/startup.lua"), "conf/startup.lua");
+    const configured = b.addRunArtifact(host);
+    configured.setName("launch a C service from Lua config");
+    configured.setCwd(configs.getDirectory());
+    configured.setEnvironmentVariable("SKYNET_TEST_BOOTSTRAP_ARGUMENT", "word two");
+    configured.addFileArg(config);
+    configured.expectStdOutEqual("config launched\nconfig dispatched\n");
+    test_step.dependOn(&configured.step);
+
+    const example_config = configs.addCopyFile(b.path("examples/config"), "conf/original-example");
+    const original = b.addRunArtifact(host);
+    original.setName("load the unchanged upstream config and resolve its bootstrap");
+    original.setCwd(configs.getDirectory());
+    original.addFileArg(example_config);
+    original.expectExitCode(1);
+    original.expectStdErrMatch("Could not load snlua through cpath");
+    test_step.dependOn(&original.step);
+
+    for ([_]struct { file: []const u8, contents: []const u8, failure: []const u8 }{
+        .{ .file = "bad-syntax", .contents = "thread =\n", .failure = "ConfigLoadFailed" },
+        .{ .file = "bad-type", .contents = "thread = {}\n", .failure = "InvalidConfigValue" },
+        .{ .file = "bad-workers", .contents = "thread = 0\n", .failure = "InvalidThreadCount" },
+    }) |scenario| {
+        const invalid = b.addRunArtifact(host);
+        invalid.setName(b.fmt("reject Lua config {s}", .{scenario.file}));
+        invalid.addFileArg(configs.add(scenario.file, scenario.contents));
+        invalid.expectExitCode(1);
+        invalid.expectStdErrMatch(scenario.failure);
+        test_step.dependOn(&invalid.step);
+    }
 }
 
 fn runPlugin(b: *std.Build, host: *std.Build.Step.Compile, plugin: *std.Build.Step.Compile, name: []const u8) *std.Build.Step.Run {

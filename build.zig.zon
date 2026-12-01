@@ -1,0 +1,23 @@
+.{
+    .name = .skynet_zig,
+    .version = "0.0.0",
+    .fingerprint = 0xb1defa16e69e4fec,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // The build compiles only 3rd/lua from this archive.
+        .skynet_baseline = .{
+            .url = "git+https://github.com/cloudwu/skynet.git#a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f",
+            .hash = "N-V-__8AAGGxJQCb1yahHOaXlTjR7sKYNC3KzUx_qg5ZqIkI",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "examples",
+        "skynet-src",
+        "tests",
+        "LICENSE.upstream-lua",
+        "LICENSE.upstream-skynet",
+        "README.md",
+    },
+}
