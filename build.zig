@@ -39,8 +39,14 @@ pub fn build(b: *std.Build) void {
     host.root_module.addCSourceFiles(.{ .files = &.{
         "lualib-src/lua-skynet.c",
         "lualib-src/lua-seri.c",
+        "lualib-src/sproto/lsproto.c",
+        "lualib-src/sproto/sproto.c",
         "compat/skynet_error_varargs.c",
     } });
+    host.root_module.addCSourceFiles(.{
+        .root = baseline.path("3rd/lpeg"),
+        .files = &.{ "lpcap.c", "lpcode.c", "lpcset.c", "lpprint.c", "lptree.c", "lpvm.c" },
+    });
     host.rdynamic = true;
     if (target.result.os.tag == .linux) {
         host.root_module.linkSystemLibrary("dl", .{});
@@ -53,6 +59,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(host);
     b.installFile("LICENSE.upstream-lua", "share/licenses/skynet-zig/LICENSE.upstream-lua");
     b.installFile("LICENSE.upstream-skynet", "share/licenses/skynet-zig/LICENSE.upstream-skynet");
+    b.installFile("LICENSE.upstream-lpeg", "share/licenses/skynet-zig/LICENSE.upstream-lpeg");
+    b.installFile("LICENSE.upstream-sproto", "share/licenses/skynet-zig/LICENSE.upstream-sproto");
 
     const tests = b.addTest(.{
         .name = "skynet-tests",
@@ -156,6 +164,15 @@ pub fn build(b: *std.Build) void {
     family.expectStdErrMatch("absent_child.lua");
     family.expectStdErrMatch("Lua warning: named child ready");
     test_step.dependOn(&family.step);
+
+    _ = configs.addCopyFile(b.path("examples/proto.lua"), "examples/proto.lua");
+    _ = configs.addCopyFile(b.path("examples/protoloader.lua"), "examples/protoloader.lua");
+    const protocols = b.addRunArtifact(host);
+    protocols.setName("load the example protocols across services and exchange sproto packets");
+    protocols.setCwd(configs.getDirectory());
+    protocols.addFileArg(configs.addCopyFile(b.path("tests/config/protocols.lua"), "conf/protocols.lua"));
+    protocols.expectStdOutEqual("example protocols passed\n");
+    test_step.dependOn(&protocols.step);
 
     for ([_]struct { name: []const u8, setting: []const u8, diagnostic: []const u8, output: []const u8 = "" }{
         .{ .name = "missing-loader", .setting = "lualoader = './missing-loader.lua'", .diagnostic = "cannot open ./missing-loader.lua" },

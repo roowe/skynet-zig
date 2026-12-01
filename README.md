@@ -4,14 +4,16 @@
 
 Zig 宿主可以加载一个 C 启动服务。不同服务可以并行，同一服务按 FIFO 执行回调。C 服务可以安排超时响应，也可以监听和连接 TCP 数字地址并接收 socket 事件。Linux 使用 epoll，macOS 使用 kqueue。当前支持的 C 接口和后续迁移范围见[迁移清单](docs/migration-map.md)。
 
-用 Zig 0.17.1 构建宿主和运行测试。首次构建会从固定的 Skynet 基线获取 Lua 源码。
+用 Zig 0.17.1 构建宿主和运行测试。首次构建会从固定的 Skynet 基线获取 Lua 和 LPeg 源码。
 
 ```sh
 zig build
 zig build test
 ```
 
-用 `./zig-out/bin/skynet <config-file>` 读取原版 Lua 启动配置。可按 `cpath` 启动 C 服务，也可用 `bootstrap = "snlua <service> [args]"` 通过原版加载器启动 Lua 服务。运行中的服务可通过 `skynet.launch` 创建子服务。将原版 launcher 注册为 `.launcher` 后，Lua 服务可通过 `skynet.newservice` 等待子服务初始化，并通过本地名称调用它。官方 `examples/config` 完整启动还依赖 Lua socket 等扩展和其余系统服务。
+用 `./zig-out/bin/skynet <config-file>` 读取原版 Lua 启动配置。可按 `cpath` 启动 C 服务，也可用 `bootstrap = "snlua <service> [args]"` 通过原版加载器启动 Lua 服务。运行中的服务可通过 `skynet.launch` 创建子服务。将原版 launcher 注册为 `.launcher` 后，Lua 服务可通过 `skynet.newservice` 等待子服务初始化，并通过本地名称调用它。
+
+Lua 服务内置 `lpeg` 和 `sproto.core`。原版 `examples/protoloader.lua` 在初始化时编译并保存示例协议。等 `skynet.newservice("protoloader")` 返回后，其他服务即可按槽位读取协议并编解码报文。官方 `examples/config` 的主服务已运行到创建 `console`，此处还缺少 `skynet.socketdriver`。
 
 也可以用 `./zig-out/bin/skynet <module> <library-path> [parameter]` 直接启动已编译的 C 服务，此模式默认使用两个 worker。运行时测试会用固定基线的原版头文件构建并加载 C 测试插件。
 

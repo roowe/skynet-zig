@@ -20,6 +20,10 @@
 
 宿主编译原样保留的 [`lua-skynet.c`](../lualib-src/lua-skynet.c) 和 [`lua-seri.c`](../lualib-src/lua-seri.c)，在服务 VM 的 `package.preload` 注册 `skynet.core`。`skynet_error` 的 C 变参由独立的格式化桥接收，Linux arm64 上 Zig 0.17.1 的 LLVM 后端不支持此变参入口。
 
+宿主也编译固定基线的 [LPeg](https://github.com/cloudwu/skynet/tree/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/3rd/lpeg) 和仓内的 [sproto](../lualib-src/sproto)，在每个服务 VM 的 `package.preload` 注册 `lpeg` 和 `sproto.core`。原版构建把它们安装为动态模块。这里的所有 VM 共用宿主内的一份 sproto 协议槽位，其他动态扩展仍通过 `lua_cpath` 加载。两项许可随宿主安装。[LPeg 许可来源](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/3rd/lpeg/lpeg.html#L1388-L1421) · [sproto 许可来源](https://github.com/cloudwu/sproto/blob/496dda836edcd16a8e0d5e5a8cbbe6a35a0741c8/LICENSE)
+
+槽位读写由调用方协调。示例在协议服务初始化时写入，等初始化完成后再读取。覆盖已写槽位时，上游实现保留旧协议对象。
+
 C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保留基线的 `skynet.h`、`skynet_malloc.h`、`skynet_socket.h`、`socket_buffer.h` 和 `socket_info.h`，适用上游许可。各文件来源见下方头文件表。
 
 状态为 **未开始 / 部分 / 通过 / 暂缓**。只有该行约定范围已经实现且有测试证据才标「通过」。同一文件跨阶段实现时，注明已通过与剩余的行为；暂缓不计入已迁移。
@@ -31,7 +35,7 @@ C 插件测试在 [`tests/upstream-skynet/`](../tests/upstream-skynet) 原样保
 | [service-src/service_gate.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_gate.c) | `service-src/service_gate.zig` | 7 | 网关；原版模块保留作兼容对照 | 未开始 |
 | [service-src/service_harbor.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_harbor.c) | `service-src/service_harbor.zig` | 7 | 跨节点转发系统模块 | 未开始 |
 | [service-src/service_logger.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_logger.c) | `service-src/service_logger.zig` | 6 | 系统 logger | 未开始 |
-| [service-src/service_snlua.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_snlua.c) | [`service-src/service_snlua.zig`](../service-src/service_snlua.zig) | 6 | 内置 Lua 启动服务。在第一条邮箱消息中执行原版加载器及 preload，接入原版 `skynet.core`。验证消息、定时响应和 VM 释放。支持运行时派生服务，加载失败会通知本地 launcher。profile、信号和内存统计待接入。 | 部分 |
+| [service-src/service_snlua.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/service-src/service_snlua.c) | [`service-src/service_snlua.zig`](../service-src/service_snlua.zig) | 6 | 内置 Lua 启动服务。在第一条邮箱消息中执行原版加载器及 preload，接入原版 `skynet.core`、`lpeg` 和 `sproto.core`。验证消息、定时响应、跨 VM 读取示例协议和 VM 释放。支持运行时派生服务，加载失败会通知本地 launcher。profile、信号和内存统计待接入。 | 部分 |
 | [skynet-src/malloc_hook.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/malloc_hook.c) | `skynet-src/malloc_hook.zig` | 6 | 保留 C 插件依赖的分配与释放约定；内部实现方式待定 | 未开始 |
 | [skynet-src/mem_info.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/mem_info.c) | `skynet-src/mem_info.zig` | 6 | 按服务统计内存 | 未开始 |
 | [skynet-src/skynet_daemon.c](https://github.com/cloudwu/skynet/blob/a2c00da0ac206cbcc11793fd0e8fd7ea459aa70f/skynet-src/skynet_daemon.c) | `skynet-src/skynet_daemon.zig` | 6 | 守护进程与 PID 文件 | 未开始 |
@@ -87,6 +91,8 @@ Lua C 模块回归用固定基线头文件独立编译探针，再通过 `lua_cp
 本地服务审查新增两个回归。启动 Lua 脚本派生监听服务后报错时，节点停止并释放子服务。另一次 `REG` 或 `NAME` 不会释放仍在注册的旧名称字符串，请求方最近一次命名结果在目标注销后仍可读取。
 
 审查补充的配置回归使用 Lua 除法生成 `2.0` 和 `7.0`。启动按上游的十进制前缀规则读取 worker 数量和 harbor ID，C 服务的 `GETENV` 仍可读取原始字符串。
+
+阶段 6 的 [sproto 用例](../tests/lua/protocols.lua)通过 launcher 启动原版 `examples/protoloader.lua`，再从另一个 VM 读取两个协议槽位。用例检查未初始化槽位的错误，验证 `get` 请求、带 session 的回复和 `heartbeat` 单向消息，三种报文均与固定基线的独立 Lua 解释器及动态模块逐字节一致。macOS arm64 和 Ubuntu 22.04 arm64 的 Debug、ReleaseSafe 均通过 28 项 Zig 测试和 18 个宿主场景。Linux 每种模式重复运行协议场景 30 次通过。
 
 ## 头文件去向
 
