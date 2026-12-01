@@ -14,6 +14,7 @@ pub fn Table(comptime Service: type) type {
         harbor_prefix: u32,
         next_local_id: u24 = 1,
         services: Services = .empty,
+        names: std.array_hash_map.String(u32) = .empty,
 
         pub fn init(allocator: Allocator, harbor: u8) Self {
             return .{
@@ -23,7 +24,21 @@ pub fn Table(comptime Service: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            self.clearRetainingCapacity();
+            self.names.deinit(self.allocator);
             self.services.deinit(self.allocator);
+        }
+
+        pub fn bind(self: *Self, name: []const u8, id: u32) Allocator.Error!bool {
+            if (name.len == 0 or !self.services.contains(id) or self.names.contains(name)) return false;
+            const key = try self.allocator.dupe(u8, name);
+            errdefer self.allocator.free(key);
+            try self.names.putNoClobber(self.allocator, key, id);
+            return true;
+        }
+
+        pub fn findName(self: *const Self, name: []const u8) ?u32 {
+            return self.names.get(name);
         }
 
         /// Retired IDs can be reused when the local ID sequence wraps.
@@ -48,6 +63,15 @@ pub fn Table(comptime Service: type) type {
 
         pub fn retire(self: *Self, handle: u32) ?*Service {
             const entry = self.services.fetchRemove(handle) orelse return null;
+            var i = self.names.count();
+            while (i > 0) {
+                i -= 1;
+                if (self.names.values()[i] == handle) {
+                    const key = self.names.keys()[i];
+                    self.names.swapRemoveAt(i);
+                    self.allocator.free(key);
+                }
+            }
             return entry.value;
         }
 
@@ -57,6 +81,8 @@ pub fn Table(comptime Service: type) type {
         }
 
         pub fn clearRetainingCapacity(self: *Self) void {
+            for (self.names.keys()) |key| self.allocator.free(key);
+            self.names.clearRetainingCapacity();
             self.services.clearRetainingCapacity();
         }
 
@@ -64,6 +90,26 @@ pub fn Table(comptime Service: type) type {
             return if (local_id == max_local_id) 1 else local_id + 1;
         }
     };
+}
+
+test "failed binding and handle reuse leave no stale local names" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var table = Table(u32).init(failing.allocator(), 0);
+    defer table.deinit();
+    var service: u32 = 0;
+    const id = try table.register(&service);
+    failing.fail_index = failing.alloc_index + 1;
+    try std.testing.expectError(error.OutOfMemory, table.bind("worker", id));
+    try std.testing.expectEqual(null, table.findName("worker"));
+    failing.fail_index = std.math.maxInt(usize);
+    try std.testing.expect(try table.bind("worker", id));
+    try std.testing.expect(try table.bind("alias", id));
+    try std.testing.expectEqual(&service, table.retire(id).?);
+    table.next_local_id = @truncate(id);
+    try std.testing.expectEqual(id, try table.register(&service));
+    try std.testing.expectEqual(null, table.findName("worker"));
+    try std.testing.expectEqual(null, table.findName("alias"));
+    try std.testing.expect(try table.bind("worker", id));
 }
 
 test "registration and retirement use the full numeric handle" {

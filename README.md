@@ -11,7 +11,7 @@ zig build
 zig build test
 ```
 
-用 `./zig-out/bin/skynet <config-file>` 读取原版 Lua 启动配置。可按 `cpath` 启动 C 服务，也可用 `bootstrap = "snlua <service> [args]"` 通过原版加载器启动 Lua 服务。Lua 启动服务可以用原版 `skynet` 库收发本地消息、等待定时响应并退出。官方 `examples/config` 完整启动还需要接入服务创建、命名和系统服务。
+用 `./zig-out/bin/skynet <config-file>` 读取原版 Lua 启动配置。可按 `cpath` 启动 C 服务，也可用 `bootstrap = "snlua <service> [args]"` 通过原版加载器启动 Lua 服务。运行中的服务可通过 `skynet.launch` 创建子服务。将原版 launcher 注册为 `.launcher` 后，Lua 服务可通过 `skynet.newservice` 等待子服务初始化，并通过本地名称调用它。官方 `examples/config` 完整启动还依赖 Lua socket 等扩展和其余系统服务。
 
 也可以用 `./zig-out/bin/skynet <module> <library-path> [parameter]` 直接启动已编译的 C 服务，此模式默认使用两个 worker。运行时测试会用固定基线的原版头文件构建并加载 C 测试插件。
 

@@ -4,6 +4,41 @@ const server = @import("skynet_server.zig");
 const Allocator = std.mem.Allocator;
 const Create = *const fn () callconv(.c) ?*anyopaque;
 
+/// Keep libraries loaded until all service release callbacks have returned.
+pub const Registry = struct {
+    allocator: Allocator,
+    io: std.Io,
+    cpath: []const u8,
+    snlua: Module,
+    mutex: std.Io.Mutex = .init,
+    loaded: std.StringHashMapUnmanaged(Module) = .empty,
+
+    pub fn get(self: *Registry, name: []const u8, explicit_path: ?[*:0]const u8) !Module {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.loaded.get(name)) |module| return module;
+        if (explicit_path == null and std.mem.eql(u8, name, "snlua")) return self.snlua;
+        const module = if (explicit_path) |path|
+            try Module.open(self.allocator, name, path)
+        else
+            try Module.search(self.allocator, name, self.cpath);
+        errdefer module.close();
+        const key = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(key);
+        try self.loaded.putNoClobber(self.allocator, key, module);
+        return module;
+    }
+
+    pub fn deinit(self: *Registry) void {
+        var it = self.loaded.iterator();
+        while (it.next()) |entry| {
+            entry.value_ptr.close();
+            self.allocator.free(entry.key_ptr.*);
+        }
+        self.loaded.deinit(self.allocator);
+    }
+};
+
 pub const Module = struct {
     library: ?*anyopaque = null,
     create: ?Create,

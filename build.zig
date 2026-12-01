@@ -32,7 +32,7 @@ pub fn build(b: *std.Build) void {
     // The pinned Lua fork's string table and code cache use these inline headers.
     host.root_module.addIncludePath(baseline.path("skynet-src"));
     host.root_module.addCSourceFile(.{
-        .file = baseline.path("3rd/lua/onelua.c"),
+        .file = b.path("compat/lua_service_state.c"),
         .flags = &.{ "-DMAKE_LIB", if (target.result.os.tag == .macos) "-DLUA_USE_MACOSX" else "-DLUA_USE_LINUX" },
     });
     host.root_module.addIncludePath(lua_source);
@@ -126,6 +126,8 @@ pub fn build(b: *std.Build) void {
 
     _ = configs.addCopyDirectory(b.path("lualib"), "lualib", .{});
     _ = configs.addCopyDirectory(b.path("tests/lua"), "lua", .{});
+    _ = configs.addCopyFile(b.path("service/launcher.lua"), "service/launcher.lua");
+    _ = configs.addCopyFile(plugin.getEmittedBin(), "cservice/named_probe.so");
     const lua_probe = b.addLibrary(.{
         .name = "lua_probe",
         .linkage = .dynamic,
@@ -144,6 +146,15 @@ pub fn build(b: *std.Build) void {
     lua_service.expectStdOutEqual("lua mailbox replied and timer fired\nlua state closed\n");
     lua_service.expectStdErrMatch("lua core log 42");
     test_step.dependOn(&lua_service.step);
+
+    const family = b.addRunArtifact(host);
+    family.setName("launch and address local Lua and C services");
+    family.setCwd(configs.getDirectory());
+    family.addFileArg(configs.addCopyFile(b.path("tests/config/local-services.lua"), "conf/local-services.lua"));
+    family.expectStdOutEqual("local services passed\n");
+    family.expectStdErrMatch("absent_child.lua");
+    family.expectStdErrMatch("Lua warning: named child ready");
+    test_step.dependOn(&family.step);
 
     for ([_]struct { name: []const u8, setting: []const u8, diagnostic: []const u8, output: []const u8 = "" }{
         .{ .name = "missing-loader", .setting = "lualoader = './missing-loader.lua'", .diagnostic = "cannot open ./missing-loader.lua" },

@@ -5,6 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+int
+named_probe_init(void *instance, struct skynet_context *context, const char *parameter) {
+    (void)instance;
+    uint32_t parent = skynet_queryname(context, ".parent");
+    const char *registered = skynet_command(context, "REG", ".native");
+    if (registered == NULL || strcmp(registered, "native") != 0 || parent == 0 ||
+        skynet_queryname(context, ":ff000001") != parent ||
+        skynet_queryname(context, ".native") == 0)
+        abort();
+    return strcmp(parameter, "run") != 0;
+}
+
 struct probe {
     uint32_t handle;
     int calls;
